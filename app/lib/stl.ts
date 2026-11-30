@@ -1,12 +1,36 @@
 export type PieceInfo = { min: number[]; max: number[]; size: number[] };
 
-// Splits an ASCII STL into separate connected pieces and returns each one's bounding box.
-export function analyzeStl(buf: Buffer): PieceInfo[] {
-  const text = buf.toString("utf8");
-  const parent: number[] = [];
-  const coords: number[][] = [];
-  const ids = new Map<string, number>();
+const GAP = 10; // mm between parts on the build plate
+const BED = [220, 220, 250]; // typical hobby printer, mm
 
+type Tri = { normal: string; verts: number[][] };
+
+function parseTriangles(text: string): Tri[] {
+  const re =
+    /facet normal\s+(\S+\s+\S+\s+\S+)\s+outer loop\s+vertex\s+(\S+)\s+(\S+)\s+(\S+)\s+vertex\s+(\S+)\s+(\S+)\s+(\S+)\s+vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
+  const tris: Tri[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    tris.push({
+      normal: m[1],
+      verts: [
+        [+m[2], +m[3], +m[4]],
+        [+m[5], +m[6], +m[7]],
+        [+m[8], +m[9], +m[10]],
+      ],
+    });
+  }
+  return tris;
+}
+
+// Splits the model into separate connected pieces, drops each onto the
+// build plate (lowest point at z = 0) and lines them up along X with a gap.
+export function layoutForPrint(buf: Buffer): { stl: Buffer; pieces: PieceInfo[] } {
+  const tris = parseTriangles(buf.toString("utf8"));
+  if (tris.length === 0) throw new Error("The model is empty");
+
+  const parent: number[] = [];
+  const ids = new Map<string, number>();
   const find = (a: number): number => {
     while (parent[a] !== a) {
       parent[a] = parent[parent[a]];
@@ -17,89 +41,93 @@ export function analyzeStl(buf: Buffer): PieceInfo[] {
   const union = (a: number, b: number) => {
     parent[find(a)] = find(b);
   };
-  const idOf = (x: string, y: string, z: string) => {
-    const k = `${(+x).toFixed(4)},${(+y).toFixed(4)},${(+z).toFixed(4)}`;
+  const idOf = (v: number[]) => {
+    const k = `${v[0].toFixed(4)},${v[1].toFixed(4)},${v[2].toFixed(4)}`;
     let id = ids.get(k);
     if (id === undefined) {
       id = parent.length;
       ids.set(k, id);
       parent.push(id);
-      coords.push([+x, +y, +z]);
     }
     return id;
   };
 
-  const re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
-  let m: RegExpExecArray | null;
-  let tri: number[] = [];
-  while ((m = re.exec(text))) {
-    tri.push(idOf(m[1], m[2], m[3]));
-    if (tri.length === 3) {
-      union(tri[0], tri[1]);
-      union(tri[1], tri[2]);
-      tri = [];
-    }
+  const triIds = tris.map((t) => t.verts.map(idOf));
+  for (const [a, b, c] of triIds) {
+    union(a, b);
+    union(b, c);
   }
 
-  const boxes = new Map<number, { min: number[]; max: number[] }>();
-  coords.forEach((c, id) => {
-    const r = find(id);
-    let b = boxes.get(r);
-    if (!b) {
-      b = { min: [...c], max: [...c] };
-      boxes.set(r, b);
-    }
-    for (let i = 0; i < 3; i++) {
-      b.min[i] = Math.min(b.min[i], c[i]);
-      b.max[i] = Math.max(b.max[i], c[i]);
-    }
+  const groups = new Map<number, number[]>();
+  triIds.forEach((v, i) => {
+    const r = find(v[0]);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r)!.push(i);
   });
 
-  return [...boxes.values()].map((b) => ({
-    min: b.min,
-    max: b.max,
-    size: b.max.map((v, i) => v - b.min[i]),
-  }));
+  const items = [...groups.values()].map((idxs) => {
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const i of idxs) {
+      for (const v of tris[i].verts) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], v[k]);
+          max[k] = Math.max(max[k], v[k]);
+        }
+      }
+    }
+    return { idxs, min, max };
+  });
+  // Keep the order stable while sliders change
+  items.sort((a, b) => a.min[0] - b.min[0] || a.min[1] - b.min[1]);
+
+  const out: string[] = ["solid pontrox"];
+  const pieces: PieceInfo[] = [];
+  let cursor = 0;
+
+  for (const it of items) {
+    const dx = cursor - it.min[0];
+    const dy = -it.min[1];
+    const dz = -it.min[2];
+    const size = it.max.map((v, k) => v - it.min[k]);
+
+    for (const i of it.idxs) {
+      const t = tris[i];
+      out.push(`facet normal ${t.normal}`, " outer loop");
+      for (const v of t.verts) {
+        out.push(
+          `  vertex ${(v[0] + dx).toFixed(5)} ${(v[1] + dy).toFixed(5)} ${(v[2] + dz).toFixed(5)}`
+        );
+      }
+      out.push(" endloop", "endfacet");
+    }
+
+    pieces.push({ min: [cursor, 0, 0], max: [cursor + size[0], size[1], size[2]], size });
+    cursor += size[0] + GAP;
+  }
+  out.push("endsolid pontrox");
+
+  return { stl: Buffer.from(out.join("\n")), pieces };
 }
 
-// Returns a message for the AI describing the problem, or null if the layout is fine.
+// Returns a message for the AI describing the problem, or null if the result is fine.
 export function checkParts(pieces: PieceInfo[], expected: number): string | null {
   if (pieces.length !== expected) {
-    return `The design should be ${expected} separate printable part(s) but it builds as ${pieces.length} separate pieces. Make every part ONE connected solid by overlapping joined shapes by at least 0.5 mm inside union().`;
-  }
-
-  const floor = Math.min(...pieces.map((p) => p.min[2]));
-  const high = pieces.findIndex((p) => p.min[2] - floor > 0.5);
-  if (high >= 0) {
-    return `Part ${high + 1} sits ${(pieces[high].min[2] - floor).toFixed(1)} mm higher than the others. Place every part with its lowest point at z = 0 so all parts lie flat on the build plate.`;
+    return `The design should be ${expected} separate printable part(s) but it builds as ${pieces.length} separate pieces. Separate parts must not touch or overlap each other (leave at least 1 mm between them), and every part must be ONE connected solid: overlap joined shapes by at least 0.5 mm inside union().`;
   }
 
   for (let i = 0; i < pieces.length; i++) {
-    for (let j = i + 1; j < pieces.length; j++) {
-      const a = pieces[i];
-      const b = pieces[j];
-      const dx = Math.max(a.min[0] - b.max[0], b.min[0] - a.max[0]);
-      const dy = Math.max(a.min[1] - b.max[1], b.min[1] - a.max[1]);
-      if (Math.max(dx, dy) < 2) {
-        return `Parts ${i + 1} and ${j + 1} overlap or are less than 2 mm apart on the build plate. Lay the parts out side by side with at least 10 mm between them.`;
-      }
-    }
-  }
-
-      for (let i = 0; i < pieces.length; i++) {
     const [w, d, h] = pieces[i].size;
-    const base = Math.min(w, d);
-    if (h > 3 * base && h > 20) {
-      return `Part ${i + 1} is ${w.toFixed(0)} x ${d.toFixed(0)} mm on the plate but ${h.toFixed(0)} mm tall, so it would print standing on a thin edge. Rotate it so its largest flat face lies on the build plate (lowest point at z = 0).`;
+    if (h > 3 * Math.min(w, d) && h > 20) {
+      return `Part ${i + 1} would print standing on a thin edge (${w.toFixed(0)} x ${d.toFixed(0)} mm footprint, ${h.toFixed(0)} mm tall). Model it in its printing orientation, with its largest flat face down.`;
     }
   }
 
-    const w = Math.max(...pieces.map((p) => p.max[0])) - Math.min(...pieces.map((p) => p.min[0]));
-  const d = Math.max(...pieces.map((p) => p.max[1])) - Math.min(...pieces.map((p) => p.min[1]));
-  const tall = Math.max(...pieces.map((p) => p.max[2])) - floor;
-  if (w > 220 || d > 220 || tall > 250) {
-    return `The whole layout is ${w.toFixed(0)} x ${d.toFixed(0)} x ${tall.toFixed(0)} mm, bigger than a typical 220 x 220 x 250 mm print bed. Use smaller default sizes or arrange the parts more compactly.`;
+  const width = pieces[pieces.length - 1].max[0];
+  const depth = Math.max(...pieces.map((p) => p.size[1]));
+  const tall = Math.max(...pieces.map((p) => p.size[2]));
+  if (width > BED[0] || depth > BED[1] || tall > BED[2]) {
+    return `The layout is ${width.toFixed(0)} x ${depth.toFixed(0)} x ${tall.toFixed(0)} mm, bigger than a typical ${BED.join(" x ")} mm print bed. Use smaller default sizes.`;
   }
-
   return null;
 }
