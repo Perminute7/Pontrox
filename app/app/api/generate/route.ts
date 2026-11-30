@@ -28,7 +28,7 @@ Rules:
 async function askGemini(history: Msg[]): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set");
-  const model = process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL ?? "gemini-2.5-flash-lite";
   const t0 = Date.now();
 
   const res = await fetch(
@@ -51,9 +51,9 @@ async function askGemini(history: Msg[]): Promise<string> {
         generationConfig: {
   maxOutputTokens: 16384,
   responseMimeType: "application/json",
-  thinkingConfig: {
-    thinkingLevel: process.env.GEMINI_THINKING_LEVEL ?? "low",
-  },
+  ...(process.env.GEMINI_THINKING_LEVEL
+    ? { thinkingConfig: { thinkingLevel: process.env.GEMINI_THINKING_LEVEL } }
+    : {}),
 },
       }),
       signal: AbortSignal.timeout(45000),
