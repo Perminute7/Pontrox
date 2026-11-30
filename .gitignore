@@ -2,3 +2,4 @@ tests/out/
 .venv/
 .venv/
 .venv/
+node_modules/
