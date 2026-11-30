@@ -210,9 +210,9 @@ export async function POST(req: Request) {
         params,
         attempts: attempt + 1,
       });
-    } catch (e) {
+        } catch (e) {
       console.log(`Attempt ${attempt + 1} failed:`, (e as Error).message);
-            if ((e as Error).message.includes("Parser error")) {
+      if ((e as Error).message.includes("Parser error")) {
         console.log("Code started with:", JSON.stringify(lastCode.slice(0, 150)));
       }
       failures.push((e as Error).message);
