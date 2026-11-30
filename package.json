@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "openscad-wasm": "^0.0.4",
+    "three": "^0.187.0"
+  }
+}
