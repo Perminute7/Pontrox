@@ -112,10 +112,16 @@ export function layoutForPrint(buf: Buffer): { stl: Buffer; pieces: PieceInfo[] 
 
 // Returns a message for the AI describing the problem, or null if the result is fine.
 export function checkParts(pieces: PieceInfo[], expected: number): string | null {
-  if (pieces.length !== expected) {
-    return `The design should be ${expected} separate printable part(s) but it builds as ${pieces.length} separate pieces. Separate parts must not touch or overlap each other (leave at least 1 mm between them), and every part must be ONE connected solid: overlap joined shapes by at least 0.5 mm inside union().`;
+    if (pieces.length !== expected) {
+    const sizeOf = (p: PieceInfo) => p.size.map((s) => s.toFixed(0)).join("x");
+    const biggest = [...pieces]
+      .sort((a, b) => b.size[0] * b.size[1] - a.size[0] * a.size[1])
+      .slice(0, 3)
+      .map(sizeOf)
+      .join(", ");
+    return `The design should be ${expected} separate printable part(s) but it builds as ${pieces.length} separate pieces (largest, in mm: ${biggest}). Pieces that only touch do not fuse. Build the outline in 2D instead: union() circles, squares and polygons that overlap by at least 1 mm, then linear_extrude() the result so it becomes one solid.`;
   }
-
+  
   for (let i = 0; i < pieces.length; i++) {
     const [w, d, h] = pieces[i].size;
     if (h > 3 * Math.min(w, d) && h > 20) {

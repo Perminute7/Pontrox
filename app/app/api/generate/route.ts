@@ -34,6 +34,8 @@ Rules:
 - Design for printing: avoid needing supports where possible. Model each part in the orientation it should be printed, with its largest flat face down.
 - Use $fn = 64 for round shapes (never above 96).
 - Do NOT use import, include, use, or surface.
+- Prefer building a part's outline in 2D: union() overlapping circle(), square() and polygon() shapes, then linear_extrude() or rotate_extrude() the result. This guarantees one connected solid. If you must join separate 3D shapes, overlap them by at least 1 mm.
+- Gears: build the 2D outline, for example  linear_extrude(thickness) difference() { union() { circle(r = root_radius); for (i = [0 : teeth - 1]) rotate(i * 360 / teeth) translate([root_radius - 1, -tooth_width / 2]) square([tooth_height + 1, tooth_width]); } circle(r = bore / 2); }  where the teeth start 1 mm inside the root circle so they fuse with it. Derive root_radius, tooth_height and tooth_width from the number of teeth and the module.
 - "pieces" is the number of separate printable parts the design produces (1 for a gear, 2 for a box plus its lid).
 - Each printable part must be ONE connected solid. Overlap joined shapes by at least 0.5 mm inside union() so they fuse (for example, gear teeth must overlap the gear body).
 - Separate printable parts must not touch or overlap each other. You do not need to arrange them on the build plate: the software places each part flat on the plate and spaces them automatically.
@@ -152,6 +154,7 @@ export async function POST(req: Request) {
 
   const history: Msg[] = [{ role: "user", text: prompt }];
   const failures: string[] = [];
+  let lastCode = "";
   const started = Date.now();
 
   // Up to 3 attempts: if the part fails a check, feed the problem back to the AI.
@@ -178,7 +181,14 @@ export async function POST(req: Request) {
       if (start < 0 || end <= start) throw new Error("Reply was not valid JSON");
       const parsed = JSON.parse(text.slice(start, end + 1));
 
-      const scad = validateScad(parsed.scad);
+            let code = String(parsed.scad ?? "");
+      code = code.replace(/^\s*```[a-z]*\s*\n?/i, "").replace(/\n?\s*```\s*$/, "");
+      if (!code.includes("\n") && code.includes("\\n")) {
+        code = code.replace(/\\n/g, "\n");
+      }
+      lastCode = code;
+      const scad = validateScad(code);
+
       const params = validateParams(parsed.params);
       const expected = Math.round(Number(parsed.pieces));
       if (!Number.isInteger(expected) || expected < 1 || expected > 6) {
@@ -202,6 +212,9 @@ export async function POST(req: Request) {
       });
     } catch (e) {
       console.log(`Attempt ${attempt + 1} failed:`, (e as Error).message);
+            if ((e as Error).message.includes("Parser error")) {
+        console.log("Code started with:", JSON.stringify(lastCode.slice(0, 150)));
+      }
       failures.push((e as Error).message);
       history.push(
         { role: "model", text },
