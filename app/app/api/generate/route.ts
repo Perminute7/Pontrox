@@ -1,3 +1,4 @@
+import { analyzeStl, checkParts } from "@/lib/stl";
 import { validateScad, validateParams, renderScad } from "@/lib/openscad";
 
 type Msg = { role: "user" | "model"; text: string };
@@ -8,6 +9,7 @@ Return ONLY a JSON object, no markdown, in this exact shape:
 {
   "name": "short_snake_case_name",
   "notes": "one or two sentences: assumptions you made",
+  "pieces": 2,
   "scad": "the complete OpenSCAD code as a string",
   "params": [
     { "key": "wall", "label": "Wall thickness", "min": 1, "max": 6, "step": 0.5, "default": 2 }
@@ -22,6 +24,9 @@ Rules:
 - Design for printing: the part sits flat on the build plate, avoid needing supports where possible.
 - Use $fn = 64 for round shapes (never above 96).
 - Do NOT use import, include, use, or surface.
+- "pieces" is the number of separate printable parts the design produces (1 for a gear, 2 for a box plus its lid).
+- Each printable part must be ONE connected solid. Overlap joined shapes by at least 0.5 mm inside union() so they fuse (for example, gear teeth must overlap the gear body).
+- Every part must lie flat on the build plate with its lowest point at z = 0.
 - If the description is vague, make reasonable assumptions and state them in "notes".
 - If a previous attempt failed, fix the problem and return the full JSON again.`;
 
@@ -112,12 +117,17 @@ const parsed = JSON.parse(text.slice(start, end + 1));
       const params = validateParams(parsed.params);
 
       // Prove it builds at the default values before showing it to the user
-      await renderScad(scad, params, {});
-
+      const stl = await renderScad(scad, params, {});
+const expected = Math.round(Number(parsed.pieces));
+if (!Number.isInteger(expected) || expected < 1 || expected > 6) {
+  throw new Error('"pieces" must be a whole number from 1 to 6');
+}
+const problem = checkParts(analyzeStl(stl), expected);
+if (problem) throw new Error(problem);
       return Response.json({
         name: String(parsed.name ?? "part").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "part",
         notes: String(parsed.notes ?? "").slice(0, 400),
-        scad,
+        scad, attempts: attempt + 1,
         params,
       });
        } catch (e) {
