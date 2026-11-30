@@ -99,6 +99,7 @@ export async function POST(req: Request) {
   }
 
   const history: Msg[] = [{ role: "user", text: prompt }];
+  const failures: string[] = [];
 
   // Up to 3 attempts: if the code doesn't build, feed the error back to the AI.
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -133,6 +134,7 @@ if (problem) throw new Error(problem);
       });
        } catch (e) {
       console.log(`Attempt ${attempt + 1} failed:`, (e as Error).message);
+      failures.push((e as Error).message);
       history.push(
         { role: "model", text },
         {
@@ -143,8 +145,11 @@ if (problem) throw new Error(problem);
     }
   }
 
-  return Response.json(
-    { error: "Could not build that part. Try describing it more simply." },
+    return Response.json(
+    {
+      error: "Could not build that part. Try describing it more simply.",
+      detail: failures,
+    },
     { status: 422 }
   );
 }

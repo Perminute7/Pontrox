@@ -94,5 +94,12 @@ export function checkParts(pieces: PieceInfo[], expected: number): string | null
     }
   }
 
+    const w = Math.max(...pieces.map((p) => p.max[0])) - Math.min(...pieces.map((p) => p.min[0]));
+  const d = Math.max(...pieces.map((p) => p.max[1])) - Math.min(...pieces.map((p) => p.min[1]));
+  const tall = Math.max(...pieces.map((p) => p.max[2])) - floor;
+  if (w > 220 || d > 220 || tall > 250) {
+    return `The whole layout is ${w.toFixed(0)} x ${d.toFixed(0)} x ${tall.toFixed(0)} mm, bigger than a typical 220 x 220 x 250 mm print bed. Use smaller default sizes or arrange the parts more compactly.`;
+  }
+
   return null;
 }
