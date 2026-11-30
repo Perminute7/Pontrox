@@ -29,6 +29,7 @@ async function askGemini(history: Msg[]): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set");
   const model = process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+  const t0 = Date.now();
 
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -36,7 +37,6 @@ async function askGemini(history: Msg[]): Promise<string> {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        // Instructions go inside the first message, which works on every model
         contents: history.map((m, i) => ({
           role: m.role,
           parts: [
@@ -48,8 +48,15 @@ async function askGemini(history: Msg[]): Promise<string> {
             },
           ],
         })),
-        generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
+        generationConfig: {
+  maxOutputTokens: 16384,
+  responseMimeType: "application/json",
+  thinkingConfig: {
+    thinkingLevel: process.env.GEMINI_THINKING_LEVEL ?? "low",
+  },
+},
       }),
+      signal: AbortSignal.timeout(45000),
     }
   );
 
@@ -57,24 +64,19 @@ async function askGemini(history: Msg[]): Promise<string> {
     console.error("Gemini error", res.status, await res.text());
     throw new Error(`AI service error (${res.status}). Check the terminal.`);
   }
-    const json = await res.json();
+  const json = await res.json();
   const candidate = json?.candidates?.[0];
   const parts: { text?: string }[] = candidate?.content?.parts ?? [];
   const out = parts.map((p) => p.text ?? "").join("");
 
+  console.log(
+    `Gemini ${model}: ${((Date.now() - t0) / 1000).toFixed(1)}s, ` +
+      `${json?.usageMetadata?.candidatesTokenCount ?? "?"} output tokens, ` +
+      `${json?.usageMetadata?.thoughtsTokenCount ?? 0} thinking tokens`
+  );
+
   if (!out.trim()) {
-    console.error(
-      "Empty AI reply:",
-      JSON.stringify(
-        {
-          finishReason: candidate?.finishReason,
-          promptFeedback: json?.promptFeedback,
-          usage: json?.usageMetadata,
-        },
-        null,
-        2
-      )
-    );
+    console.error("Empty AI reply:", candidate?.finishReason);
     throw new Error("The AI returned an empty reply. Check the terminal.");
   }
   return out;
@@ -118,7 +120,8 @@ const parsed = JSON.parse(text.slice(start, end + 1));
         scad,
         params,
       });
-    } catch (e) {
+       } catch (e) {
+      console.log(`Attempt ${attempt + 1} failed:`, (e as Error).message);
       history.push(
         { role: "model", text },
         {
