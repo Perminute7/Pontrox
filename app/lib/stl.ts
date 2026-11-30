@@ -85,5 +85,14 @@ export function checkParts(pieces: PieceInfo[], expected: number): string | null
       }
     }
   }
+
+      for (let i = 0; i < pieces.length; i++) {
+    const [w, d, h] = pieces[i].size;
+    const base = Math.min(w, d);
+    if (h > 3 * base && h > 20) {
+      return `Part ${i + 1} is ${w.toFixed(0)} x ${d.toFixed(0)} mm on the plate but ${h.toFixed(0)} mm tall, so it would print standing on a thin edge. Rotate it so its largest flat face lies on the build plate (lowest point at z = 0).`;
+    }
+  }
+
   return null;
 }

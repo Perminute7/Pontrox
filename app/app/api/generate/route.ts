@@ -27,6 +27,7 @@ Rules:
 - "pieces" is the number of separate printable parts the design produces (1 for a gear, 2 for a box plus its lid).
 - Each printable part must be ONE connected solid. Overlap joined shapes by at least 0.5 mm inside union() so they fuse (for example, gear teeth must overlap the gear body).
 - Every part must lie flat on the build plate with its lowest point at z = 0.
+- Never drop a feature the user asked for just to satisfy these rules. An adjustable stand must keep a real adjustment mechanism, a snap-on lid must have a snap lip, a pipe bracket must actually wrap the pipe, a hook must have a hook shape. Keep every part a sensible, printable thickness (at least 2 mm for structural parts).
 - If the description is vague, make reasonable assumptions and state them in "notes".
 - If a previous attempt failed, fix the problem and return the full JSON again.`;
 
