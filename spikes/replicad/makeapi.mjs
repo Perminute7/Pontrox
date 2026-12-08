@@ -7,7 +7,7 @@ const dts = readFileSync("node_modules/replicad/dist/replicad.d.ts", "utf8")
   .replace(/\s+/g, " ");
 
 const CLASSES = [
-  "DrawingPen", "Drawing", "Sketch", "Transformable", "Shape",
+  "DrawingPen", "BaseSketcher2d", "BaseSketcher2d", "Drawing", "Sketch", "Transformable", "Shape",
   "Shape3D", "Solid", "Face", "Plane", "EdgeFinder", "FaceFinder",
 ];
 

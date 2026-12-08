@@ -23,6 +23,74 @@ close(): Drawing
 closeWithMirror(): Drawing
 closeWithCustomCorner(radius: number, mode?: "fillet" | "chamfer"): Drawing
 
+## declare class BaseSketcher2d
+movePointerTo(point: Point2D): this
+lineTo(point: Point2D): this
+line(xDist: number, yDist: number): this
+vLine(distance: number): this
+hLine(distance: number): this
+vLineTo(yPos: number): this
+hLineTo(xPos: number): this
+polarLineTo([r, theta]: Point2D): this
+polarLine(distance: number, angle: number): this
+tangentLine(distance: number): this
+threePointsArcTo(end: Point2D, midPoint: Point2D): this
+threePointsArc(xDist: number, yDist: number, viaXDist: number, viaYDist: number): this
+sagittaArcTo(end: Point2D, sagitta: number): this
+sagittaArc(xDist: number, yDist: number, sagitta: number): this
+vSagittaArc(distance: number, sagitta: number): this
+hSagittaArc(distance: number, sagitta: number): this
+bulgeArcTo(end: Point2D, bulge: number): this
+bulgeArc(xDist: number, yDist: number, bulge: number): this
+vBulgeArc(distance: number, bulge: number): this
+hBulgeArc(distance: number, bulge: number): this
+tangentArcTo(end: Point2D): this
+tangentArc(xDist: number, yDist: number): this
+ellipseTo(end: Point2D, horizontalRadius: number, verticalRadius: number, rotation?: number, longAxis?: boolean, sweep?: boolean): this
+ellipse(xDist: number, yDist: number, horizontalRadius: number, verticalRadius: number, rotation?: number, longAxis?: boolean, sweep?: boolean): this
+halfEllipseTo(end: Point2D, minorRadius: number, sweep?: boolean): this
+halfEllipse(xDist: number, yDist: number, minorRadius: number, sweep?: boolean): this
+bezierCurveTo(end: Point2D, controlPoints: Point2D | Point2D[]): this
+quadraticBezierCurveTo(end: Point2D, controlPoint: Point2D): this
+cubicBezierCurveTo(end: Point2D, startControlPoint: Point2D, endControlPoint: Point2D): this
+smoothSplineTo(end: Point2D, config?: SplineConfig): this
+smoothSpline(xDist: number, yDist: number, splineConfig?: SplineConfig): this
+customCorner(radius: number | ((first: Curve2D, second: Curve2D) => Curve2D[]), mode?: "fillet" | "chamfer" | "dogbone"): this
+
+## declare class BaseSketcher2d
+movePointerTo(point: Point2D): this
+lineTo(point: Point2D): this
+line(xDist: number, yDist: number): this
+vLine(distance: number): this
+hLine(distance: number): this
+vLineTo(yPos: number): this
+hLineTo(xPos: number): this
+polarLineTo([r, theta]: Point2D): this
+polarLine(distance: number, angle: number): this
+tangentLine(distance: number): this
+threePointsArcTo(end: Point2D, midPoint: Point2D): this
+threePointsArc(xDist: number, yDist: number, viaXDist: number, viaYDist: number): this
+sagittaArcTo(end: Point2D, sagitta: number): this
+sagittaArc(xDist: number, yDist: number, sagitta: number): this
+vSagittaArc(distance: number, sagitta: number): this
+hSagittaArc(distance: number, sagitta: number): this
+bulgeArcTo(end: Point2D, bulge: number): this
+bulgeArc(xDist: number, yDist: number, bulge: number): this
+vBulgeArc(distance: number, bulge: number): this
+hBulgeArc(distance: number, bulge: number): this
+tangentArcTo(end: Point2D): this
+tangentArc(xDist: number, yDist: number): this
+ellipseTo(end: Point2D, horizontalRadius: number, verticalRadius: number, rotation?: number, longAxis?: boolean, sweep?: boolean): this
+ellipse(xDist: number, yDist: number, horizontalRadius: number, verticalRadius: number, rotation?: number, longAxis?: boolean, sweep?: boolean): this
+halfEllipseTo(end: Point2D, minorRadius: number, sweep?: boolean): this
+halfEllipse(xDist: number, yDist: number, minorRadius: number, sweep?: boolean): this
+bezierCurveTo(end: Point2D, controlPoints: Point2D | Point2D[]): this
+quadraticBezierCurveTo(end: Point2D, controlPoint: Point2D): this
+cubicBezierCurveTo(end: Point2D, startControlPoint: Point2D, endControlPoint: Point2D): this
+smoothSplineTo(end: Point2D, config?: SplineConfig): this
+smoothSpline(xDist: number, yDist: number, splineConfig?: SplineConfig): this
+customCorner(radius: number | ((first: Curve2D, second: Curve2D) => Curve2D[]), mode?: "fillet" | "chamfer" | "dogbone"): this
+
 ## declare class Drawing implements DrawingInterface
 clone(): Drawing
 serialize(): string
