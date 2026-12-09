@@ -45,6 +45,8 @@ Rules:
 - Never drop a feature the user asked for (snap lip, pipe cradle, adjustment mechanism, hook shape, ...).
 - Set each parameter's max so the finished design is still under 200 mm in every direction at maximum values (for all parts laid out side by side).
 - Every part must stay ONE connected solid at the minimum AND maximum of every parameter. Overlap fused shapes by at least 1 mm even when the wall thickness is at its minimum.
+- "notes" is shown to the end user. Briefly describe the design and your assumptions (sizes, fit, features). Never mention checks, retries or fixes.
+- For parts that fit together (a lid on a box, a pin in a hole), compute the mating sizes from shared parameters and leave 0.2 to 0.4 mm clearance. A lid that slips over a box must have an inside size at least the box's outside size plus that clearance.
 - If a previous attempt failed, fix the problem and return the full JSON again.`;
 
 function loadExtras(): string {
@@ -143,7 +145,7 @@ export async function POST(req: Request) {
       error:
         lastStatus === 0
           ? "The AI took too long. Try again."
-          : "The AI service is busy right now. Wait a minute and try again.",
+          : `The AI service is busy or over its limit (code ${lastStatus}). Wait a minute and try again.`,
     },
     { status: 502 }
   );

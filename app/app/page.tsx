@@ -94,7 +94,7 @@ export default function Home() {
           setBuilt(null);
           setPart({ name: parsed.name, notes: parsed.notes, code: parsed.code, params: parsed.params });
           setValues(Object.fromEntries(parsed.params.map((p) => [p.key, p.default])));
-          addLog(`Attempt ${attempt}: passed all checks`);
+          addLog(`Attempt ${attempt} (${tier} model) failed: ${msg.slice(0, 160)}`);
           return;
         } catch (err) {
           const msg = (err as Error).message;
