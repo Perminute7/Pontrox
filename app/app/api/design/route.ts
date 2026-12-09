@@ -1,8 +1,9 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 type Msg = { role: "user" | "model"; text: string };
+type Tier = "fast" | "strong";
 
 class HttpError extends Error {
   status: number;
@@ -70,16 +71,21 @@ function loadExtras(): string {
   return extra;
 }
 const EXTRA = loadExtras();
-// ---- Sign-in and daily credits (a fast call costs 1 credit, a stronger call costs 3) ----
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+
+// ---- Sign-in and daily credits (fast call = 1 credit, stronger call = 3). Credits are charged only after a call succeeds. ----
 const SB_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SB_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const AUTH_ON = !!SB_URL && !!SB_KEY && process.env.NEXT_PUBLIC_REQUIRE_LOGIN !== "false";
 const DAILY_LIMIT = Number(process.env.DAILY_CALL_LIMIT ?? 30);
-const COST = { fast: 1, strong: 3 } as const;
+const COST: Record<Tier, number> = { fast: 1, strong: 3 };
 
-async function gateUser(req: Request, tier: "fast" | "strong") {
+type Gate = { ok: true; sb: SupabaseClient; used: number } | { ok: false; status: number; error: string };
+
+async function gateUser(req: Request, tier: Tier): Promise<Gate> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-  if (!token) return { ok: false as const, status: 401, error: "Please sign in to generate designs." };
+  if (!token) return { ok: false, status: 401, error: "Please sign in to generate designs." };
 
   const sb = createClient(SB_URL!, SB_KEY!, {
     global: { headers: { Authorization: `Bearer ${token}` } },
@@ -87,33 +93,40 @@ async function gateUser(req: Request, tier: "fast" | "strong") {
   });
   const { data: who, error: whoError } = await sb.auth.getUser(token);
   if (whoError || !who.user) {
-    return { ok: false as const, status: 401, error: "Your session expired. Please sign in again." };
+    return { ok: false, status: 401, error: "Your session expired. Please sign in again." };
   }
 
-  const { data, error } = await sb.rpc("consume_usage", { units: COST[tier], daily_limit: DAILY_LIMIT });
+  const { data, error } = await sb.rpc("get_usage");
   if (error) {
-    console.error("consume_usage failed:", error.message);
+    console.error("get_usage failed:", error.message);
     return {
-      ok: false as const,
+      ok: false,
       status: 500,
       error: "Could not check your daily limit. Has the database setup (the SQL) been run?",
     };
   }
-  const r = data as { allowed?: boolean; used?: number } | null;
-  if (!r?.allowed) {
+  const used = Number(data ?? 0);
+  if (used + COST[tier] > DAILY_LIMIT) {
     return {
-      ok: false as const,
+      ok: false,
       status: 429,
-      error: `You've used today's AI credits (${r?.used ?? DAILY_LIMIT} of ${DAILY_LIMIT}). They reset at midnight UTC (02:00 in South Africa).`,
+      error: `You've used today's AI credits (${used} of ${DAILY_LIMIT}). They reset at midnight UTC (02:00 in South Africa).`,
     };
   }
-  return { ok: true as const, usage: { used: r.used ?? 0, limit: DAILY_LIMIT } };
+  return { ok: true, sb, used };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+async function charge(sb: SupabaseClient, tier: Tier, fallbackUsed: number): Promise<number> {
+  const { data, error } = await sb.rpc("consume_usage", { units: COST[tier], daily_limit: DAILY_LIMIT });
+  if (error) {
+    console.error("consume_usage failed:", error.message);
+    return fallbackUsed;
+  }
+  const r = data as { used?: number } | null;
+  return Number(r?.used ?? fallbackUsed);
+}
 
-// ---- Stopgap protection. In memory only: resets on restart and is not shared between server
-// instances. Real limits need accounts and a database. ----
+// ---- Stopgap protection. In memory only: resets on restart and is not shared between server instances. ----
 const hits = new Map<string, number[]>();
 function limited(ip: string): boolean {
   const now = Date.now();
@@ -144,6 +157,25 @@ function overDailyCap(): boolean {
   capCalls++;
   return false;
 }
+
+// ---- Models: if one is busy, missing or too slow, the next one in the list is tried ----
+const names = (v: string | undefined, fallback: string[]) =>
+  v ? v.split(",").map((s) => s.trim()).filter(Boolean) : fallback;
+
+const MODELS: Record<Tier, string[]> = {
+  fast: [
+    ...new Set([
+      process.env.GEMINI_MODEL ?? "gemini-3.1-flash-lite-preview",
+      ...names(process.env.GEMINI_FAST_FALLBACKS, ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"]),
+    ]),
+  ],
+  strong: [
+    ...new Set([
+      process.env.GEMINI_STRONG_MODEL ?? "gemini-3.6-flash",
+      ...names(process.env.GEMINI_STRONG_FALLBACKS, ["gemini-3.5-flash"]),
+    ]),
+  ],
+};
 
 // ---- Token accounting for working out real costs ----
 const totals = { calls: 0, input: 0, output: 0 };
@@ -197,39 +229,46 @@ async function callModel(model: string, history: Msg[], timeoutMs: number, outer
   }
 }
 
-async function design(history: Msg[], tier: "fast" | "strong", outer: AbortSignal) {
-  const model =
-    tier === "strong"
-      ? process.env.GEMINI_STRONG_MODEL ?? "gemini-3.6-flash"
-      : process.env.GEMINI_MODEL ?? "gemini-3.1-flash-lite-preview";
-  const deadline = Date.now() + (tier === "strong" ? 115000 : 55000);
+async function design(
+  history: Msg[],
+  tier: Tier,
+  outer: AbortSignal
+): Promise<{ text: string; model: string } | { error: string }> {
+  const models = MODELS[tier];
+  const deadline = Date.now() + (tier === "strong" ? 115000 : 60000);
+  const perCall = tier === "strong" ? 90000 : 30000;
   let lastStatus = 0;
-  for (let t = 0; t < 4; t++) {
-    if (outer.aborted) return { error: "Cancelled" };
-    const remaining = deadline - Date.now();
-    if (remaining < 4000) break;
-    try {
-      const text = await callModel(model, history, remaining, outer);
-      return { text, model };
-    } catch (e) {
-      lastStatus = e instanceof HttpError ? e.status : 0;
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (const model of models) {
       if (outer.aborted) return { error: "Cancelled" };
-      if (lastStatus >= 400 && lastStatus < 500 && lastStatus !== 429) return { error: (e as Error).message };
-      await sleep(Math.min(3000 * (t + 1), deadline - Date.now() - 4000));
+      const remaining = deadline - Date.now();
+      if (remaining < 4000) break;
+      try {
+        const text = await callModel(model, history, Math.min(remaining, perCall), outer);
+        return { text, model };
+      } catch (e) {
+        lastStatus = e instanceof HttpError ? e.status : 0;
+        if (outer.aborted) return { error: "Cancelled" };
+        const retryable = lastStatus === 0 || lastStatus === 404 || lastStatus === 408 || lastStatus === 429 || lastStatus >= 500;
+        console.log(`${model} failed (${lastStatus || "timeout"}), ${retryable ? "trying the next model" : "stopping"}`);
+        if (!retryable) return { error: (e as Error).message };
+        await sleep(Math.min(1500, deadline - Date.now() - 4000));
+      }
     }
   }
   return {
     error:
       lastStatus === 0
-        ? "The AI took too long. Try again."
-        : `The AI service is busy or over its limit (code ${lastStatus}). Wait a minute and try again.`,
+        ? "The AI took too long. Nothing was charged. Please try again."
+        : `The AI service is busy or over its limit (code ${lastStatus}). Nothing was charged. Wait a minute and try again.`,
   };
 }
 
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const history = body?.history as Msg[] | undefined;
-  const tier: "fast" | "strong" = body?.tier === "strong" ? "strong" : "fast";
+  const tier: Tier = body?.tier === "strong" ? "strong" : "fast";
 
   const valid =
     Array.isArray(history) &&
@@ -243,16 +282,16 @@ export async function POST(req: Request) {
     history[0].text.length <= 1000;
   if (!valid) return Response.json({ error: "Bad request" }, { status: 400 });
 
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
   if (limited(ip)) {
     return Response.json({ error: "Too many requests. Please wait a few minutes." }, { status: 429 });
   }
 
-  let usage: { used: number; limit: number } | null = null;
+  let gate: Extract<Gate, { ok: true }> | null = null;
   if (AUTH_ON) {
-    const gate = await gateUser(req, tier);
-    if (!gate.ok) return Response.json({ error: gate.error }, { status: gate.status });
-    usage = gate.usage;
+    const g = await gateUser(req, tier);
+    if (!g.ok) return Response.json({ error: g.error }, { status: g.status });
+    gate = g;
   }
 
   if (overDailyCap()) {
@@ -260,6 +299,7 @@ export async function POST(req: Request) {
   }
 
   const hist = history as Msg[];
+  const finalGate = gate;
   const enc = new TextEncoder();
   // The response starts at once and sends a blank heartbeat every 8 s, so proxies don't drop a
   // slow AI call. The client reads the whole body and parses the JSON that follows the blanks.
@@ -274,6 +314,12 @@ export async function POST(req: Request) {
       }, 8000);
       try {
         const result = await design(hist, tier, req.signal);
+        let usage: { used: number; limit: number } | null = finalGate
+          ? { used: finalGate.used, limit: DAILY_LIMIT }
+          : null;
+        if (finalGate && "text" in result) {
+          usage = { used: await charge(finalGate.sb, tier, finalGate.used), limit: DAILY_LIMIT };
+        }
         controller.enqueue(enc.encode(JSON.stringify({ ...result, usage })));
       } catch (e) {
         console.error(e);

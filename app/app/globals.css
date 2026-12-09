@@ -8,8 +8,13 @@
   --color-cream: #f5f2ea;
   --color-card: #fbfaf6;
   --color-line: #dcd8cc;
+  --color-deep: #183a44;
   --font-sans: var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: light;
 }
 
 html,
@@ -18,19 +23,27 @@ body {
 }
 
 body {
-  background: var(--color-cream);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
+  background: #f5f2ea;
+  color: #17353f;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
 
-input,
-textarea,
-select {
-  color: var(--color-ink);
+/* Keep typed text readable whatever the browser's dark mode does */
+@layer base {
+  input,
+  textarea,
+  select {
+    color: #17353f;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: #7a8c92;
+    opacity: 1;
+  }
 }
 
 input[type="range"] {
-  accent-color: var(--color-teal);
+  accent-color: #2f9c82;
 }
 
 .grid-bg {

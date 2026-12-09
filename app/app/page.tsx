@@ -13,17 +13,9 @@ import { createProject, loadProject, saveProject, summaryOf, titleFrom } from "@
 import { captureThumb } from "@/lib/thumb";
 import type { Unit } from "@/lib/units";
 import type { ViewName } from "@/lib/views";
-import { AuthPanel, ProjectsModal, type SaveState } from "@/components/Account";
-import {
-  BedPicker,
-  ChecksList,
-  ExportMenu,
-  ParamSliders,
-  PartsList,
-  Stepper,
-  ViewBar,
-  type Stage,
-} from "@/components/ui";
+import { AuthPanel, type SaveState } from "@/components/Account";
+import { ProjectGrid } from "@/components/ProjectGrid";
+import { BedPicker, ChecksList, ExportMenu, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
 
 const StlViewer = dynamic(() => import("@/components/StlViewer"), { ssr: false });
 
@@ -60,9 +52,10 @@ function abortError() {
   return e;
 }
 
-export default function Home() {
+export default function PontroxApp() {
   const auth = useAuth();
   const signedIn = !!auth.user;
+  const needSignIn = LOGIN_REQUIRED && !signedIn;
 
   const cadRef = useRef<CadClient | null>(null);
   const buildSeq = useRef(0);
@@ -74,8 +67,11 @@ export default function Home() {
   const thumbPending = useRef(false);
   const hist = useRef<Frame[]>([]);
   const histIdx = useRef(-1);
+  const heroRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const [hydrated, setHydrated] = useState(false);
+  const [home, setHome] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
@@ -94,7 +90,6 @@ export default function Home() {
 
   const [projectId, setProjectId] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [modalOpen, setModalOpen] = useState(false);
   const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
 
   const [printerId, setPrinterId] = useState(DEFAULT_PRINTER);
@@ -212,8 +207,11 @@ export default function Home() {
       setVersions(s.snap.versions);
       setActiveId(s.snap.activeId);
       setProjectId(s.projectId);
+      resetHistory({ part: s.snap.part, values: s.snap.values });
+      setHome(false);
     }
     setHydrated(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -280,7 +278,7 @@ export default function Home() {
 
   // Take a preview picture for the project grid after a new design has been drawn
   useEffect(() => {
-    if (!built || !thumbPending.current || !projectId || !signedIn) return;
+    if (!built || !thumbPending.current || !projectId || !signedIn || home) return;
     const sb = getSupabase();
     if (!sb) return;
     const t = setTimeout(() => {
@@ -289,7 +287,7 @@ export default function Home() {
       if (thumb) saveProject(sb, projectId, { thumb }).catch(() => {});
     }, 1200);
     return () => clearTimeout(t);
-  }, [built, projectId, signedIn]);
+  }, [built, projectId, signedIn, home]);
 
   // Show today's credits when someone signs in
   useEffect(() => {
@@ -340,7 +338,7 @@ export default function Home() {
         signal,
       });
       const raw = await res.text();
-      let j: { text?: string; error?: string; usage?: { used: number; limit: number } };
+      let j: { text?: string; error?: string; usage?: { used: number; limit: number } | null };
       try {
         j = JSON.parse(raw);
       } catch {
@@ -384,6 +382,7 @@ export default function Home() {
     pushFrame({ part: p, values: v });
     setViewNonce((n) => n + 1);
     thumbPending.current = true;
+    setHome(false);
   }
 
   function refineText(change: string) {
@@ -397,18 +396,19 @@ export default function Home() {
     );
   }
 
-  async function submit(forceStrong = false) {
+  async function submit(forceStrong = false, fresh = false) {
     const text = prompt.trim();
     if (!text || generating) return;
+    const isRefine = !fresh && refining;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setGenerating(true);
     setError("");
     setLog([]);
     try {
-      const firstPrompt = refining && first ? first : text;
+      const firstPrompt = isRefine && first ? first : text;
       const history: Msg[] =
-        refining && part && first
+        isRefine && part && first
           ? [...makeBase(first, part), { role: "user", text: refineText(text) }]
           : [{ role: "user", text }];
       const parsed = await runDesign(history, ctrl.signal, forceStrong);
@@ -441,6 +441,31 @@ export default function Home() {
     setError("");
     setStage("idle");
     setPrompt("");
+  }
+
+  // Start a brand-new design from the home screen
+  async function startFromHome(strong = false) {
+    const text = prompt.trim();
+    if (!text || generating || needSignIn) return;
+    newDesign();
+    setPrompt(text);
+    await submit(strong, true);
+  }
+
+  function focusHero() {
+    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    setTimeout(() => heroRef.current?.focus(), 300);
+  }
+
+  function startNew() {
+    newDesign();
+    setHome(true);
+    focusHero();
+  }
+
+  function pickExample(ex: string) {
+    setPrompt(ex);
+    focusHero();
   }
 
   function restore(v: Version) {
@@ -476,7 +501,7 @@ export default function Home() {
       setError("");
       setStage("idle");
       setPrompt("");
-      setModalOpen(false);
+      setHome(false);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -486,6 +511,7 @@ export default function Home() {
     await auth.signOut();
     clearSession();
     newDesign();
+    setHome(true);
     setUsage(null);
   }
 
@@ -549,16 +575,208 @@ export default function Home() {
   }
 
   const allPass = !!built && built.checks.length > 0 && built.checks.every((c) => c.status === "pass");
-  const needSignIn = LOGIN_REQUIRED && !signedIn;
   const statusText = signedIn
     ? { idle: "", saving: "Saving...", saved: "Saved", error: "Couldn't save" }[saveState]
     : part
       ? "Saved on this device"
       : "";
 
+  if (!hydrated) return <div className="h-screen bg-deep" />;
+
+  // ================= HOME =================
+  if (home) {
+    return (
+      <div ref={scrollRef} className="h-screen overflow-y-auto bg-cream text-ink">
+        <section className="relative overflow-hidden bg-deep text-cream">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -right-24 -top-24 h-[34rem] w-[34rem] rounded-full border border-white/10"
+          />
+          <div
+            aria-hidden
+            className="pointer-events-none absolute right-16 top-24 h-[22rem] w-[22rem] rounded-full border border-white/10"
+          />
+
+          <header className="relative mx-auto flex max-w-6xl items-center gap-3 border-b border-white/10 px-6 py-4">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal/25 text-lg font-bold text-gold">P</div>
+            <div>
+              <p className="text-sm font-bold tracking-[0.2em]">PONTROX</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-white/60">Maker workspace</p>
+            </div>
+            {signedIn && (
+              <div className="ml-auto flex items-center gap-3 text-xs text-white/70">
+                <span className="hidden sm:inline">{auth.user?.email}</span>
+                {usage && (
+                  <span className="font-mono">
+                    {usage.used}/{usage.limit} credits
+                  </span>
+                )}
+                <button onClick={handleSignOut} className="underline">
+                  Sign out
+                </button>
+              </div>
+            )}
+          </header>
+
+          <div className="relative mx-auto grid max-w-6xl gap-10 px-6 py-14 md:grid-cols-[1.25fr_0.75fr] md:py-20">
+            <div>
+              <p className="flex items-center gap-3 font-mono text-[11px] uppercase tracking-widest text-gold">
+                <span className="inline-block h-px w-10 bg-gold" />
+                Ideas into objects
+              </p>
+              <h1 className="mt-5 text-5xl font-bold leading-[1.05] tracking-tight md:text-6xl">
+                Build the thing
+                <span className="block text-gold">you have in mind.</span>
+              </h1>
+              <p className="mt-5 max-w-md text-base text-white/75">
+                Describe a part. Shape a real, editable 3D model. No CAD experience required.
+              </p>
+
+              <div className="mt-8 max-w-xl rounded-2xl bg-cream p-4 text-ink shadow-2xl">
+                <textarea
+                  ref={heroRef}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) startFromHome();
+                  }}
+                  maxLength={1000}
+                  placeholder="Try “a wall bracket for a 25 mm pipe, holds 2 kg”"
+                  className="h-24 w-full resize-none bg-transparent text-base text-ink outline-none placeholder:text-ink-soft"
+                />
+                <div className="mt-2 flex items-center justify-between gap-3">
+                  <span className="font-mono text-[10px] uppercase tracking-widest text-ink-soft">
+                    AI design · checked across every slider
+                  </span>
+                  {generating ? (
+                    <button
+                      onClick={() => abortRef.current?.abort()}
+                      className="rounded-xl border border-red-500 px-5 py-2.5 text-sm font-medium text-red-600"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => startFromHome()}
+                      disabled={!prompt.trim() || needSignIn}
+                      className="rounded-xl bg-teal px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {needSignIn ? "Sign in to start" : "Start a part"}
+                    </button>
+                  )}
+                </div>
+
+                {(generating || error) && (
+                  <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
+                    {generating && <Stepper stage={stage} />}
+                    {status && <p className="text-sm">{status}</p>}
+                    {log.length > 0 && (
+                      <details>
+                        <summary className="cursor-pointer text-xs text-ink-soft">What happened ({log.length})</summary>
+                        <ul className="mt-1 space-y-1 text-xs text-ink-soft">
+                          {log.map((l, i) => (
+                            <li key={i}>{l}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                    {error && (
+                      <div className="flex flex-col gap-2">
+                        <p className="text-sm text-red-600">{error}</p>
+                        {!generating && prompt.trim() && !needSignIn && error !== "Cancelled." && (
+                          <button
+                            onClick={() => startFromHome(true)}
+                            className="rounded-lg border border-line bg-white px-3 py-1 text-sm"
+                          >
+                            Try again with the stronger model
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {part && (
+                <button onClick={() => setHome(false)} className="mt-4 text-sm font-medium text-gold underline">
+                  Continue editing “{part.name.replace(/_/g, " ")}” →
+                </button>
+              )}
+
+              {!signedIn && (
+                <div className="mt-6 max-w-xl text-ink">
+                  <AuthPanel auth={auth} usage={usage} saveState={saveState} onSignOut={handleSignOut} />
+                </div>
+              )}
+            </div>
+
+            <div className="relative hidden md:block">
+              <div className="absolute right-0 top-8 w-72 rounded-2xl border border-white/15 bg-white/5 p-5">
+                <p className="font-mono text-[10px] uppercase tracking-widest text-[#7fd9c1]">Preview 01</p>
+                <p className="mt-2 text-lg font-semibold">From words to geometry</p>
+                <ul className="mt-3 space-y-1.5 text-sm text-white/75">
+                  <li>✓ Real, editable CAD files</li>
+                  <li>✓ A slider for every dimension</li>
+                  <li>✓ Checked across the whole range</li>
+                  <li>✓ STEP, STL, 3MF and OBJ export</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <main className="mx-auto max-w-6xl px-6 py-12">
+          {signedIn ? (
+            <ProjectGrid
+              currentId={projectId}
+              onOpen={openProject}
+              onNew={startNew}
+              onDeleted={(id) => {
+                if (id === projectId) newDesign();
+              }}
+            />
+          ) : (
+            <div className="rounded-xl border border-line bg-card p-6">
+              <p className="font-mono text-[11px] uppercase tracking-widest text-teal">Your workspace</p>
+              <h2 className="mt-1 text-2xl font-bold">Projects</h2>
+              <p className="mt-2 text-sm text-ink-soft">Sign in to save your designs and reopen them here.</p>
+            </div>
+          )}
+
+          <section className="mt-14">
+            <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Quick start</p>
+            <h3 className="mt-1 text-xl font-bold">Start from a known shape</h3>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+              {EXAMPLES.map((ex) => (
+                <button
+                  key={ex}
+                  onClick={() => pickExample(ex)}
+                  className="rounded-xl border border-line bg-card p-4 text-left text-sm hover:border-teal"
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <footer className="mt-14 border-t border-line pt-4 text-xs text-ink-soft">
+            Geometry needs engineering review before manufacture.
+          </footer>
+        </main>
+      </div>
+    );
+  }
+
+  // ================= WORKSPACE =================
   return (
     <div className="flex h-screen flex-col">
       <header className="flex shrink-0 items-center gap-3 border-b border-line bg-card px-4 py-2">
+        <button
+          onClick={() => setHome(true)}
+          className="rounded-lg border border-line bg-white px-3 py-2 text-sm hover:bg-cream"
+        >
+          ← Home
+        </button>
         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink font-bold text-gold">P</div>
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold">{part ? part.name.replace(/_/g, " ") : "Pontrox"}</p>
@@ -584,11 +802,6 @@ export default function Home() {
           >
             ↷
           </button>
-          {signedIn && (
-            <button onClick={() => setModalOpen(true)} className="rounded-lg border border-line bg-white px-3 py-2 text-sm">
-              Projects
-            </button>
-          )}
           <ExportMenu
             disabled={!built}
             onStep={() => exportAs("step")}
@@ -641,7 +854,7 @@ export default function Home() {
             )}
             {refining && (
               <button
-                onClick={newDesign}
+                onClick={startNew}
                 disabled={generating}
                 className="rounded-lg border border-line bg-white px-3 py-2 text-sm disabled:opacity-50"
               >
@@ -651,22 +864,6 @@ export default function Home() {
           </div>
           <p className="text-xs text-ink-soft">Tip: press Ctrl+Enter to send.</p>
 
-          {!part && !generating && (
-            <div className="flex flex-col gap-2">
-              <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Start from a known shape</p>
-              <div className="flex flex-wrap gap-2">
-                {EXAMPLES.map((ex) => (
-                  <button
-                    key={ex}
-                    onClick={() => setPrompt(ex)}
-                    className="rounded-full border border-line bg-card px-3 py-1 text-xs hover:bg-white"
-                  >
-                    {ex}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
           {part && !generating && (
             <div className="flex flex-col gap-2">
               <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Quick changes</p>
@@ -779,19 +976,6 @@ export default function Home() {
                 nonce={viewNonce}
               />
             </div>
-            {!part && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-                <p className="font-mono text-[11px] uppercase tracking-widest text-teal">Ideas into objects</p>
-                <p className="mt-2 text-3xl font-bold md:text-5xl">
-                  Build the thing
-                  <br />
-                  <span className="text-teal">you have in mind.</span>
-                </p>
-                <p className="mt-3 max-w-md text-sm text-ink-soft">
-                  Describe a part. Pontrox checks it across every slider position and gives you a real, editable 3D model.
-                </p>
-              </div>
-            )}
             {built && (
               <div className="absolute bottom-3 left-3">
                 <ViewBar
@@ -815,21 +999,6 @@ export default function Home() {
           )}
         </section>
       </div>
-
-      {modalOpen && (
-        <ProjectsModal
-          currentId={projectId}
-          onClose={() => setModalOpen(false)}
-          onOpen={openProject}
-          onNew={() => {
-            newDesign();
-            setModalOpen(false);
-          }}
-          onDeleted={(id) => {
-            if (id === projectId) newDesign();
-          }}
-        />
-      )}
     </div>
   );
 }
