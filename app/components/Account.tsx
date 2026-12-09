@@ -11,13 +11,11 @@ export function AuthPanel({
   auth,
   usage,
   saveState,
-  onProjects,
   onSignOut,
 }: {
   auth: ReturnType<typeof useAuth>;
   usage: { used: number; limit: number } | null;
   saveState: SaveState;
-  onProjects: () => void;
   onSignOut: () => void;
 }) {
   const [email, setEmail] = useState("");
@@ -26,9 +24,9 @@ export function AuthPanel({
   const [busy, setBusy] = useState(false);
 
   if (!supabaseConfigured) {
-    return <p className="text-xs text-gray-500">Accounts aren&apos;t set up yet (Supabase settings are missing).</p>;
+    return <p className="text-xs text-ink-soft">Accounts aren&apos;t set up yet (Supabase settings are missing).</p>;
   }
-  if (!auth.ready) return <p className="text-xs text-gray-500">Loading account...</p>;
+  if (!auth.ready) return <p className="text-xs text-ink-soft">Loading account...</p>;
 
   async function google() {
     setErr("");
@@ -57,34 +55,27 @@ export function AuthPanel({
 
   if (auth.user) {
     return (
-      <div className="flex flex-col gap-2 rounded border p-3 text-sm">
+      <div className="flex flex-col gap-1 rounded-lg border border-line bg-card p-3 text-sm">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate" title={auth.user.email ?? ""}>
             {auth.user.email ?? "Signed in"}
           </span>
-          <button onClick={onSignOut} className="text-xs text-gray-500 underline">
+          <button onClick={onSignOut} className="text-xs text-ink-soft underline">
             Sign out
           </button>
         </div>
-        <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
+        <div className="flex items-center justify-between gap-2 text-xs text-ink-soft">
           <span>{usage ? `AI credits today: ${usage.used} / ${usage.limit}` : "AI credits: ..."}</span>
-          <span>
-            {saveState === "saving" && "Saving..."}
-            {saveState === "saved" && "Saved to your account"}
-            {saveState === "error" && "Couldn't save"}
-          </span>
+          <span>{saveState === "error" ? "Couldn't save" : ""}</span>
         </div>
-        <button onClick={onProjects} className="rounded border px-3 py-1">
-          My projects
-        </button>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded border p-3 text-sm">
+    <div className="flex flex-col gap-2 rounded-lg border border-line bg-card p-3 text-sm">
       <p className="font-medium">Sign in to generate and save designs</p>
-      <button onClick={google} className="rounded border px-3 py-2">
+      <button onClick={google} className="rounded-lg border border-line bg-white px-3 py-2 hover:bg-cream">
         Continue with Google
       </button>
       <div className="flex gap-2">
@@ -96,14 +87,18 @@ export function AuthPanel({
           onKeyDown={(e) => {
             if (e.key === "Enter") emailLink();
           }}
-          className="min-w-0 flex-1 rounded border bg-transparent px-2 py-1"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-white px-2 py-1"
         />
-        <button onClick={emailLink} disabled={busy || !email.trim()} className="rounded border px-3 py-1 disabled:opacity-50">
+        <button
+          onClick={emailLink}
+          disabled={busy || !email.trim()}
+          className="rounded-lg border border-line bg-white px-3 py-1 disabled:opacity-50"
+        >
           Email me a link
         </button>
       </div>
-      {msg && <p className="text-xs text-green-500">{msg}</p>}
-      {err && <p className="text-xs text-red-500">{err}</p>}
+      {msg && <p className="text-xs text-teal">{msg}</p>}
+      {err && <p className="text-xs text-red-600">{err}</p>}
     </div>
   );
 }
@@ -124,6 +119,7 @@ export function ProjectsModal({
   const sb = getSupabase();
   const [rows, setRows] = useState<ProjectRow[] | null>(null);
   const [error, setError] = useState("");
+  const [q, setQ] = useState("");
 
   const refresh = useCallback(async () => {
     if (!sb) return;
@@ -154,7 +150,7 @@ export function ProjectsModal({
     if (!sb) return;
     try {
       const { name, state } = await loadProject(sb, r.id);
-      await createProject(sb, `${name} (copy)`.slice(0, 80), state, r.thumb);
+      await createProject(sb, `${name} (copy)`.slice(0, 80), state, r.thumb, r.summary ?? { chips: [] });
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -172,49 +168,75 @@ export function ProjectsModal({
     }
   }
 
+  const shown = (rows ?? []).filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase()));
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
       <div
-        className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-lg bg-white p-4 text-black dark:bg-neutral-900 dark:text-white"
+        className="max-h-[88vh] w-full max-w-4xl overflow-y-auto rounded-xl bg-cream p-5 text-ink"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">My projects</h2>
-          <div className="flex gap-2">
-            <button onClick={onNew} className="rounded bg-blue-600 px-3 py-1 text-sm text-white">
-              New design
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="font-mono text-[11px] uppercase tracking-widest text-teal">Your workspace</p>
+            <h2 className="text-2xl font-bold">
+              Projects <span className="font-mono text-sm text-ink-soft">{String(rows?.length ?? 0).padStart(2, "0")}</span>
+            </h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Search your projects"
+              className="rounded-lg border border-line bg-white px-3 py-2 text-sm"
+            />
+            <button onClick={onNew} className="rounded-lg bg-ink px-4 py-2 text-sm font-medium text-white">
+              + New project
             </button>
-            <button onClick={onClose} className="rounded border px-3 py-1 text-sm">
+            <button onClick={onClose} className="rounded-lg border border-line bg-white px-4 py-2 text-sm">
               Close
             </button>
           </div>
         </div>
-        {error && <p className="mb-2 text-sm text-red-500">{error}</p>}
-        {rows === null && !error && <p className="text-sm text-gray-500">Loading...</p>}
-        {rows && rows.length === 0 && <p className="text-sm text-gray-500">No saved projects yet. Generate a design and it appears here.</p>}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-          {rows?.map((r) => (
-            <div key={r.id} className={`flex flex-col gap-2 rounded border p-2 ${r.id === currentId ? "border-blue-500" : ""}`}>
+        {error && <p className="mb-2 text-sm text-red-600">{error}</p>}
+        {rows === null && !error && <p className="text-sm text-ink-soft">Loading...</p>}
+        {rows && rows.length === 0 && (
+          <p className="text-sm text-ink-soft">No saved projects yet. Generate a design and it appears here.</p>
+        )}
+        {rows && rows.length > 0 && shown.length === 0 && <p className="text-sm text-ink-soft">Nothing matches that search.</p>}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
+          {shown.map((r) => (
+            <div
+              key={r.id}
+              className={`flex flex-col overflow-hidden rounded-xl border bg-card ${r.id === currentId ? "border-teal" : "border-line"}`}
+            >
               <button onClick={() => onOpen(r.id)} className="text-left">
                 {r.thumb ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={r.thumb} alt="" className="h-24 w-full rounded bg-gray-100 object-cover" />
+                  <img src={r.thumb} alt="" className="grid-bg h-32 w-full object-cover" />
                 ) : (
-                  <div className="flex h-24 w-full items-center justify-center rounded bg-gray-100 text-xs text-gray-500">
-                    No preview yet
-                  </div>
+                  <div className="grid-bg flex h-32 w-full items-center justify-center text-xs text-ink-soft">No preview yet</div>
                 )}
-                <p className="mt-1 truncate text-sm font-medium">{r.name}</p>
-                <p className="text-xs text-gray-500">{new Date(r.updated_at).toLocaleString()}</p>
+                <div className="p-3">
+                  <p className="truncate font-semibold">{r.name}</p>
+                  <p className="text-xs text-ink-soft">Updated {new Date(r.updated_at).toLocaleDateString()}</p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {(r.summary?.chips ?? []).map((c, i) => (
+                      <span key={i} className="rounded bg-cream px-2 py-0.5 font-mono text-[10px] text-ink-soft">
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                </div>
               </button>
-              <div className="flex gap-2 text-xs">
+              <div className="mt-auto flex gap-3 border-t border-line px-3 py-2 text-xs">
                 <button onClick={() => rename(r)} className="underline">
                   Rename
                 </button>
                 <button onClick={() => copy(r)} className="underline">
                   Duplicate
                 </button>
-                <button onClick={() => remove(r)} className="text-red-500 underline">
+                <button onClick={() => remove(r)} className="text-red-600 underline">
                   Delete
                 </button>
               </div>
