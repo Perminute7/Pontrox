@@ -1,3 +1,4 @@
+import { createClient } from "@supabase/supabase-js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
@@ -69,6 +70,45 @@ function loadExtras(): string {
   return extra;
 }
 const EXTRA = loadExtras();
+// ---- Sign-in and daily credits (a fast call costs 1 credit, a stronger call costs 3) ----
+const SB_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const SB_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const AUTH_ON = !!SB_URL && !!SB_KEY && process.env.NEXT_PUBLIC_REQUIRE_LOGIN !== "false";
+const DAILY_LIMIT = Number(process.env.DAILY_CALL_LIMIT ?? 30);
+const COST = { fast: 1, strong: 3 } as const;
+
+async function gateUser(req: Request, tier: "fast" | "strong") {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return { ok: false as const, status: 401, error: "Please sign in to generate designs." };
+
+  const sb = createClient(SB_URL!, SB_KEY!, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: who, error: whoError } = await sb.auth.getUser(token);
+  if (whoError || !who.user) {
+    return { ok: false as const, status: 401, error: "Your session expired. Please sign in again." };
+  }
+
+  const { data, error } = await sb.rpc("consume_usage", { units: COST[tier], daily_limit: DAILY_LIMIT });
+  if (error) {
+    console.error("consume_usage failed:", error.message);
+    return {
+      ok: false as const,
+      status: 500,
+      error: "Could not check your daily limit. Has the database setup (the SQL) been run?",
+    };
+  }
+  const r = data as { allowed?: boolean; used?: number } | null;
+  if (!r?.allowed) {
+    return {
+      ok: false as const,
+      status: 429,
+      error: `You've used today's AI credits (${r?.used ?? DAILY_LIMIT} of ${DAILY_LIMIT}). They reset at midnight UTC (02:00 in South Africa).`,
+    };
+  }
+  return { ok: true as const, usage: { used: r.used ?? 0, limit: DAILY_LIMIT } };
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
@@ -203,10 +243,18 @@ export async function POST(req: Request) {
     history[0].text.length <= 1000;
   if (!valid) return Response.json({ error: "Bad request" }, { status: 400 });
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
   if (limited(ip)) {
     return Response.json({ error: "Too many requests. Please wait a few minutes." }, { status: 429 });
   }
+
+  let usage: { used: number; limit: number } | null = null;
+  if (AUTH_ON) {
+    const gate = await gateUser(req, tier);
+    if (!gate.ok) return Response.json({ error: gate.error }, { status: gate.status });
+    usage = gate.usage;
+  }
+
   if (overDailyCap()) {
     return Response.json({ error: "The daily AI limit has been reached. Try again tomorrow." }, { status: 429 });
   }
@@ -226,7 +274,7 @@ export async function POST(req: Request) {
       }, 8000);
       try {
         const result = await design(hist, tier, req.signal);
-        controller.enqueue(enc.encode(JSON.stringify(result)));
+        controller.enqueue(enc.encode(JSON.stringify({ ...result, usage })));
       } catch (e) {
         console.error(e);
         try {

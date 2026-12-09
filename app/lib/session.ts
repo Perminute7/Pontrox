@@ -2,17 +2,28 @@ import { validateParams, type Spec } from "./cadClient";
 
 export type Msg = { role: "user" | "model"; text: string };
 export type Part = { name: string; notes: string; code: string; params: Spec[] };
-export type Version = { id: number; label: string; part: Part; values: Record<string, number>; base: Msg[] };
-export type Saved = {
+export type Version = { id: number; label: string; part: Part; values: Record<string, number> };
+export type Snapshot = {
+  first: string;
   part: Part;
   values: Record<string, number>;
-  base: Msg[];
   versions: Version[];
   activeId: number | null;
   versionSeq: number;
 };
 
-export const SESSION_KEY = "pontrox-session-v1";
+export const SESSION_KEY = "pontrox-session-v2";
+
+// The conversation the AI needs in order to edit a design is rebuilt from the saved design itself
+export function makeBase(first: string, part: Part): Msg[] {
+  return [
+    { role: "user", text: first },
+    {
+      role: "model",
+      text: JSON.stringify({ name: part.name, notes: part.notes, params: part.params, code: part.code }),
+    },
+  ];
+}
 
 function cleanPart(p: unknown): Part | null {
   try {
@@ -29,12 +40,6 @@ function cleanPart(p: unknown): Part | null {
   }
 }
 
-function cleanBase(b: unknown): Msg[] | null {
-  if (!Array.isArray(b) || b.length !== 2) return null;
-  const ok = b.every((m, i) => m && m.role === (i === 0 ? "user" : "model") && typeof m.text === "string");
-  return ok ? (b as Msg[]) : null;
-}
-
 function cleanValues(v: unknown, part: Part): Record<string, number> {
   const src = (v ?? {}) as Record<string, unknown>;
   return Object.fromEntries(
@@ -45,37 +50,58 @@ function cleanValues(v: unknown, part: Part): Record<string, number> {
   );
 }
 
-export function loadSession(): Saved | null {
+function optNumber(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Validates a saved design, whether it came from this browser or from the database
+export function cleanSnapshot(s: unknown): Snapshot | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    const s = JSON.parse(raw);
-    const part = cleanPart(s?.part);
-    const base = cleanBase(s?.base);
-    if (!part || !base) return null;
+    const r = s as Record<string, unknown>;
+    const first = typeof r?.first === "string" ? r.first.trim().slice(0, 1000) : "";
+    const part = cleanPart(r?.part);
+    if (!first || !part) return null;
     const versions: Version[] = [];
-    for (const v of Array.isArray(s.versions) ? s.versions : []) {
-      const vp = cleanPart(v?.part);
-      const vb = cleanBase(v?.base);
-      if (!vp || !vb || !Number.isFinite(Number(v.id))) continue;
-      versions.push({ id: Number(v.id), label: String(v.label ?? "").slice(0, 120), part: vp, values: cleanValues(v.values, vp), base: vb });
+    const list = Array.isArray(r.versions) ? r.versions : [];
+    for (const v of list.slice(-20)) {
+      const vr = v as Record<string, unknown>;
+      const vp = cleanPart(vr?.part);
+      const id = optNumber(vr?.id);
+      if (!vp || id === null) continue;
+      versions.push({ id, label: String(vr.label ?? "").slice(0, 120), part: vp, values: cleanValues(vr.values, vp) });
     }
     return {
+      first,
       part,
-      base,
-      values: cleanValues(s.values, part),
+      values: cleanValues(r.values, part),
       versions,
-      activeId: Number.isFinite(Number(s.activeId)) ? Number(s.activeId) : null,
-      versionSeq: Number.isFinite(Number(s.versionSeq)) ? Number(s.versionSeq) : versions.length,
+      activeId: optNumber(r.activeId),
+      versionSeq: optNumber(r.versionSeq) ?? versions.length,
     };
   } catch {
     return null;
   }
 }
 
-export function saveSession(s: Saved) {
+export function loadSession(): { snap: Snapshot; projectId: string | null } | null {
   try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    const snap = cleanSnapshot(s?.snap);
+    if (!snap) return null;
+    const projectId = typeof s.projectId === "string" && /^[0-9a-f-]{36}$/i.test(s.projectId) ? s.projectId : null;
+    return { snap, projectId };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSession(snap: Snapshot, projectId: string | null) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ snap, projectId }));
   } catch {
     /* storage full or blocked: ignore */
   }

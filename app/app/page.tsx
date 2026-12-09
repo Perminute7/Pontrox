@@ -5,13 +5,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CadClient, validateParams, type Built } from "@/lib/cadClient";
 import { DEFAULT_PRINTER, PRINTERS, type Bed } from "@/lib/printers";
 import { saveBuffer, saveZip } from "@/lib/download";
-import { clearSession, loadSession, saveSession, type Msg, type Part, type Version } from "@/lib/session";
+import { clearSession, loadSession, makeBase, saveSession, type Msg, type Part, type Snapshot, type Version } from "@/lib/session";
+import { getSupabase, supabaseConfigured } from "@/lib/supabase";
+import { useAuth } from "@/lib/useAuth";
+import { createProject, loadProject, saveProject, titleFrom } from "@/lib/projects";
+import { captureThumb } from "@/lib/thumb";
+import { AuthPanel, ProjectsModal, type SaveState } from "@/components/Account";
 import { BedPicker, ChecksList, ParamSliders, PartsList, Stepper, type Stage } from "@/components/ui";
 
 const StlViewer = dynamic(() => import("@/components/StlViewer"), { ssr: false });
 
 type Parsed = ReturnType<typeof parseReply>;
 
+const LOGIN_REQUIRED = supabaseConfigured && process.env.NEXT_PUBLIC_REQUIRE_LOGIN !== "false";
 const MAX_ATTEMPTS = 4;
 const EXAMPLES = [
   "Box with a snap-on lid, 80 x 50 x 30 mm",
@@ -42,10 +48,17 @@ function abortError() {
 }
 
 export default function Home() {
+  const auth = useAuth();
+  const signedIn = !!auth.user;
+
   const cadRef = useRef<CadClient | null>(null);
   const buildSeq = useRef(0);
   const versionSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const creating = useRef(false);
+  const createBlocked = useRef(false);
+  const lastSaved = useRef("");
+  const thumbPending = useRef(false);
 
   const [hydrated, setHydrated] = useState(false);
   const [prompt, setPrompt] = useState("");
@@ -55,13 +68,18 @@ export default function Home() {
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState("");
 
+  const [first, setFirst] = useState<string | null>(null);
   const [part, setPart] = useState<Part | null>(null);
-  const [base, setBase] = useState<Msg[] | null>(null);
   const [values, setValues] = useState<Record<string, number>>({});
   const [built, setBuilt] = useState<Built | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
   const [versions, setVersions] = useState<Version[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
+
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [usage, setUsage] = useState<{ used: number; limit: number } | null>(null);
 
   const [printerId, setPrinterId] = useState(DEFAULT_PRINTER);
   const [custom, setCustom] = useState<Bed>([220, 220, 250]);
@@ -73,7 +91,15 @@ export default function Home() {
     return (PRINTERS.find((p) => p.id === printerId) ?? PRINTERS[0]).bed;
   }, [printerId, custom]);
   const bedKey = bed.join("x");
-  const refining = part !== null && base !== null;
+  const refining = part !== null && first !== null;
+
+  const snap: Snapshot | null = useMemo(
+    () =>
+      part && first
+        ? { first, part, values, versions: versions.slice(-20), activeId, versionSeq: versionSeq.current }
+        : null,
+    [first, part, values, versions, activeId]
+  );
 
   function cad() {
     if (!cadRef.current) cadRef.current = new CadClient();
@@ -91,12 +117,13 @@ export default function Home() {
     }
     const s = loadSession();
     if (s) {
-      versionSeq.current = s.versionSeq;
-      setPart(s.part);
-      setValues(s.values);
-      setBase(s.base);
-      setVersions(s.versions);
-      setActiveId(s.activeId);
+      versionSeq.current = s.snap.versionSeq;
+      setFirst(s.snap.first);
+      setPart(s.snap.part);
+      setValues(s.snap.values);
+      setVersions(s.snap.versions);
+      setActiveId(s.snap.activeId);
+      setProjectId(s.projectId);
     }
     setHydrated(true);
   }, []);
@@ -109,15 +136,93 @@ export default function Home() {
     }
   }, [printerId, custom]);
 
-  // Autosave the design after every change
+  // Local autosave after every change
   useEffect(() => {
     if (!hydrated) return;
-    if (!part || !base) {
+    if (!snap) {
       clearSession();
       return;
     }
-    saveSession({ part, values, base, versions: versions.slice(-20), activeId, versionSeq: versionSeq.current });
-  }, [hydrated, part, values, base, versions, activeId]);
+    saveSession(snap, projectId);
+  }, [hydrated, snap, projectId]);
+
+  // Signed in with a design on screen but no project yet: save it as a new project
+  useEffect(() => {
+    if (!hydrated || !signedIn || projectId || !snap) return;
+    if (creating.current || createBlocked.current) return;
+    const sb = getSupabase();
+    if (!sb) return;
+    creating.current = true;
+    setSaveState("saving");
+    createProject(sb, titleFrom(snap.first), snap, null)
+      .then((id) => {
+        lastSaved.current = JSON.stringify(snap);
+        thumbPending.current = true;
+        setProjectId(id);
+        setSaveState("saved");
+      })
+      .catch((e) => {
+        createBlocked.current = true;
+        setSaveState("error");
+        setError(`Couldn't save to your account: ${(e as Error).message}`);
+      })
+      .finally(() => {
+        creating.current = false;
+      });
+  }, [hydrated, signedIn, projectId, snap]);
+
+  // Keep the saved project up to date (a short delay groups slider moves together)
+  useEffect(() => {
+    if (!hydrated || !signedIn || !projectId || !snap) return;
+    const sb = getSupabase();
+    if (!sb) return;
+    const json = JSON.stringify(snap);
+    if (json === lastSaved.current) return;
+    setSaveState("saving");
+    const t = setTimeout(() => {
+      saveProject(sb, projectId, { state: snap })
+        .then(() => {
+          lastSaved.current = json;
+          setSaveState("saved");
+        })
+        .catch(() => setSaveState("error"));
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [hydrated, signedIn, projectId, snap]);
+
+  // Take a preview picture for the project grid after a new design has been drawn
+  useEffect(() => {
+    if (!built || !thumbPending.current || !projectId || !signedIn) return;
+    const sb = getSupabase();
+    if (!sb) return;
+    const t = setTimeout(() => {
+      const thumb = captureThumb();
+      thumbPending.current = false;
+      if (thumb) saveProject(sb, projectId, { thumb }).catch(() => {});
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [built, projectId, signedIn]);
+
+  // Show today's credits when someone signs in
+  useEffect(() => {
+    if (!signedIn) {
+      setUsage(null);
+      return;
+    }
+    let alive = true;
+    auth
+      .getToken()
+      .then((token) => (token ? fetch("/api/usage", { headers: { Authorization: `Bearer ${token}` } }) : null))
+      .then((r) => (r && r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j && typeof j.used === "number") setUsage({ used: j.used, limit: j.limit });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.user?.id]);
 
   // Load the CAD engine while the user is still typing
   useEffect(() => {
@@ -138,19 +243,22 @@ export default function Home() {
       setStatus(
         `Designing, try ${attempt} of ${MAX_ATTEMPTS}${tier === "strong" ? " (stronger model, this can take a minute)" : ""}...`
       );
+      const token = await auth.getToken();
+      if (LOGIN_REQUIRED && !token) throw new Error("Please sign in to generate designs.");
       const res = await fetch("/api/design", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ history, tier }),
         signal,
       });
       const raw = await res.text();
-      let j: { text?: string; error?: string };
+      let j: { text?: string; error?: string; usage?: { used: number; limit: number } };
       try {
         j = JSON.parse(raw);
       } catch {
         throw new Error("The connection dropped before the answer arrived. Please try again.");
       }
+      if (j.usage) setUsage(j.usage);
       if (!res.ok || !j.text) throw new Error(j.error ?? "The AI service failed");
       const reply = j.text;
 
@@ -161,7 +269,7 @@ export default function Home() {
         await cad().validate(parsed.code, parsed.params, bed);
         if (signal.aborted) throw abortError();
         addLog(`Try ${attempt} (${tier} model): passed all checks`);
-        return { parsed, reply };
+        return parsed;
       } catch (err) {
         if (signal.aborted) throw abortError();
         const msg = (err as Error).message;
@@ -175,16 +283,17 @@ export default function Home() {
     throw new Error("Could not build that. Try describing it more simply.");
   }
 
-  function applyDesign(parsed: Parsed, newBase: Msg[], label: string) {
+  function applyDesign(parsed: Parsed, firstPrompt: string, label: string) {
     const p: Part = { name: parsed.name, notes: parsed.notes, code: parsed.code, params: parsed.params };
     const v = Object.fromEntries(parsed.params.map((s) => [s.key, s.default]));
     const id = ++versionSeq.current;
     setBuilt(null);
     setPart(p);
     setValues(v);
-    setBase(newBase);
-    setVersions((list) => [...list, { id, label, part: p, values: v, base: newBase }]);
+    setFirst(firstPrompt);
+    setVersions((list) => [...list, { id, label, part: p, values: v }]);
     setActiveId(id);
+    thumbPending.current = true;
   }
 
   function refineText(change: string) {
@@ -207,18 +316,13 @@ export default function Home() {
     setError("");
     setLog([]);
     try {
-      const first = refining && base ? base[0].text : text;
+      const firstPrompt = refining && first ? first : text;
       const history: Msg[] =
-        refining && base ? [...base, { role: "user", text: refineText(text) }] : [{ role: "user", text }];
-      const { parsed, reply } = await runDesign(history, ctrl.signal, forceStrong);
-      applyDesign(
-        parsed,
-        [
-          { role: "user", text: first },
-          { role: "model", text: reply },
-        ],
-        text
-      );
+        refining && part && first
+          ? [...makeBase(first, part), { role: "user", text: refineText(text) }]
+          : [{ role: "user", text }];
+      const parsed = await runDesign(history, ctrl.signal, forceStrong);
+      applyDesign(parsed, firstPrompt, text);
       setStage("done");
       setPrompt("");
     } catch (e) {
@@ -234,10 +338,14 @@ export default function Home() {
 
   function newDesign() {
     setPart(null);
-    setBase(null);
+    setFirst(null);
     setBuilt(null);
     setVersions([]);
     setActiveId(null);
+    setProjectId(null);
+    setSaveState("idle");
+    createBlocked.current = false;
+    lastSaved.current = "";
     setLog([]);
     setError("");
     setStage("idle");
@@ -248,8 +356,42 @@ export default function Home() {
     setBuilt(null);
     setPart(v.part);
     setValues(v.values);
-    setBase(v.base);
     setActiveId(v.id);
+    thumbPending.current = true;
+  }
+
+  async function openProject(id: string) {
+    const sb = getSupabase();
+    if (!sb) return;
+    try {
+      const { state } = await loadProject(sb, id);
+      versionSeq.current = state.versionSeq;
+      lastSaved.current = JSON.stringify(state);
+      thumbPending.current = true;
+      createBlocked.current = false;
+      setBuilt(null);
+      setFirst(state.first);
+      setPart(state.part);
+      setValues(state.values);
+      setVersions(state.versions);
+      setActiveId(state.activeId);
+      setProjectId(id);
+      setSaveState("saved");
+      setLog([]);
+      setError("");
+      setStage("idle");
+      setPrompt("");
+      setModalOpen(false);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function handleSignOut() {
+    await auth.signOut();
+    clearSession();
+    newDesign();
+    setUsage(null);
   }
 
   // Rebuild shortly after a slider (or the printer) changes
@@ -289,6 +431,7 @@ export default function Home() {
   }
 
   const allPass = !!built && built.checks.length > 0 && built.checks.every((c) => c.status === "pass");
+  const needSignIn = LOGIN_REQUIRED && !signedIn;
 
   return (
     <main className="flex h-screen flex-col md:flex-row">
@@ -297,6 +440,14 @@ export default function Home() {
           <h1 className="text-2xl font-bold">Pontrox</h1>
           <p className="text-sm text-gray-500">Describe a part. Get an editable 3D model.</p>
         </div>
+
+        <AuthPanel
+          auth={auth}
+          usage={usage}
+          saveState={saveState}
+          onProjects={() => setModalOpen(true)}
+          onSignOut={handleSignOut}
+        />
 
         <label className="text-sm font-medium" htmlFor="prompt">
           {refining ? "Describe a change" : "What do you want to make?"}
@@ -313,7 +464,7 @@ export default function Home() {
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !needSignIn) submit();
           }}
         />
         <div className="flex gap-2">
@@ -327,10 +478,10 @@ export default function Home() {
           ) : (
             <button
               onClick={() => submit()}
-              disabled={!prompt.trim()}
+              disabled={!prompt.trim() || needSignIn}
               className="flex-1 rounded bg-blue-600 px-3 py-2 text-white disabled:opacity-50"
             >
-              {refining ? "Apply change" : "Generate"}
+              {needSignIn ? "Sign in to generate" : refining ? "Apply change" : "Generate"}
             </button>
           )}
           {refining && (
@@ -381,7 +532,7 @@ export default function Home() {
         {error && (
           <div className="flex flex-col gap-2">
             <p className="text-sm text-red-500">{error}</p>
-            {!generating && prompt.trim() && error !== "Cancelled." && (
+            {!generating && prompt.trim() && !needSignIn && error !== "Cancelled." && (
               <button onClick={() => submit(true)} className="rounded border px-3 py-1 text-sm">
                 Try again with the stronger model
               </button>
@@ -442,7 +593,7 @@ export default function Home() {
           onShowEdges={setShowEdges}
         />
         <div className="relative min-h-[280px] flex-1 bg-gray-100">
-          <div className="absolute inset-0">
+          <div id="viewer" className="absolute inset-0">
             <StlViewer
               data={built ? built.parts.map((p) => p.stl) : null}
               bed={showBed ? { w: bed[0], d: bed[1] } : null}
@@ -457,6 +608,21 @@ export default function Home() {
           </div>
         )}
       </section>
+
+      {modalOpen && (
+        <ProjectsModal
+          currentId={projectId}
+          onClose={() => setModalOpen(false)}
+          onOpen={openProject}
+          onNew={() => {
+            newDesign();
+            setModalOpen(false);
+          }}
+          onDeleted={(id) => {
+            if (id === projectId) newDesign();
+          }}
+        />
+      )}
     </main>
   );
 }

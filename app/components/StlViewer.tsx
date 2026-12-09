@@ -31,7 +31,7 @@ export default function StlViewer({
 }) {
   const list = data ?? [];
   return (
-    <Canvas camera={{ position: [120, 100, 120], fov: 45 }}>
+    <Canvas camera={{ position: [120, 100, 120], fov: 45 }} gl={{ preserveDrawingBuffer: true }}>
       <ambientLight intensity={0.7} />
       <directionalLight position={[60, 120, 60]} intensity={1.4} />
       <directionalLight position={[-60, -40, -60]} intensity={0.4} />
