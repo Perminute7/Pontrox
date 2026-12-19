@@ -11,17 +11,20 @@ import { getSupabase, supabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
 import { createProject, loadProject, saveProject, summaryOf, titleFrom } from "@/lib/projects";
 import { captureThumb } from "@/lib/thumb";
+import { composeText, fetchQuestions, type Question } from "@/lib/clarify";
 import type { Unit } from "@/lib/units";
 import type { ViewName } from "@/lib/views";
-import { AuthPanel, type SaveState } from "@/components/Account";
-import { ProjectGrid } from "@/components/ProjectGrid";
 import { TEMPLATES } from "@/cad/templates.mjs";
+import { AuthPanel, type SaveState } from "@/components/Account";
+import { ClarifyPanel } from "@/components/Clarify";
+import { ProjectGrid } from "@/components/ProjectGrid";
 import { BedPicker, ChecksList, ExportMenu, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
 
 const StlViewer = dynamic(() => import("@/components/StlViewer"), { ssr: false });
 
 type Parsed = ReturnType<typeof parseReply>;
 type Frame = { part: Part; values: Record<string, number> };
+type Clar = { original: string; questions: Question[]; answers: Record<string, string> };
 
 const LOGIN_REQUIRED = supabaseConfigured && process.env.NEXT_PUBLIC_REQUIRE_LOGIN !== "false";
 const MAX_ATTEMPTS = 4;
@@ -75,6 +78,8 @@ export default function PontroxApp() {
   const [home, setHome] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [clarifying, setClarifying] = useState(false);
+  const [clar, setClar] = useState<Clar | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [status, setStatus] = useState("");
   const [log, setLog] = useState<string[]>([]);
@@ -397,8 +402,8 @@ export default function PontroxApp() {
     );
   }
 
-  async function submit(forceStrong = false, fresh = false) {
-    const text = prompt.trim();
+  async function submit(forceStrong = false, fresh = false, textOverride?: string) {
+    const text = (textOverride ?? prompt).trim();
     if (!text || generating) return;
     const isRefine = !fresh && refining;
     const ctrl = new AbortController();
@@ -442,15 +447,36 @@ export default function PontroxApp() {
     setError("");
     setStage("idle");
     setPrompt("");
+    setClar(null);
+    setClarifying(false);
   }
 
-  // Start a brand-new design from the home screen
+  // Start a brand-new design from the home screen. Short requests are checked first
+  // in case an important detail is missing.
   async function startFromHome(strong = false) {
     const text = prompt.trim();
-    if (!text || generating || needSignIn) return;
+    if (!text || generating || clarifying || needSignIn) return;
     newDesign();
     setPrompt(text);
+    if (!strong && text.length <= 400) {
+      setClarifying(true);
+      const token = await auth.getToken();
+      const questions = await fetchQuestions(text, token);
+      setClarifying(false);
+      if (questions.length > 0) {
+        setClar({ original: text, questions, answers: {} });
+        return;
+      }
+    }
     await submit(strong, true);
+  }
+
+  async function continueWithAnswers(skip = false) {
+    if (!clar) return;
+    const text = skip ? clar.original : composeText(clar.original, clar.questions, clar.answers);
+    setClar(null);
+    setPrompt(text);
+    await submit(false, true, text);
   }
 
   function focusHero() {
@@ -465,11 +491,12 @@ export default function PontroxApp() {
   }
 
   function pickExample(ex: string) {
+    setClar(null);
     setPrompt(ex);
     focusHero();
   }
 
-      // Opens a ready-made template: no AI call and no credits. It is still checked first.
+  // Opens a ready-made template: no AI call and no credits. It is still checked first.
   async function openTemplate(id: string) {
     const t = TEMPLATES.find((x) => x.id === id);
     if (!t || generating) return;
@@ -496,7 +523,6 @@ export default function PontroxApp() {
       setStatus("");
     }
   }
-
 
   function restore(v: Version) {
     setBuilt(null);
@@ -670,9 +696,10 @@ export default function PontroxApp() {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) startFromHome();
                   }}
+                  disabled={clarifying || !!clar}
                   maxLength={1000}
                   placeholder="Try “a wall bracket for a 25 mm pipe, holds 2 kg”"
-                  className="h-24 w-full resize-none bg-transparent text-base text-ink outline-none placeholder:text-ink-soft"
+                  className="h-24 w-full resize-none bg-transparent text-base text-ink outline-none placeholder:text-ink-soft disabled:opacity-60"
                 />
                 <div className="mt-2 flex items-center justify-between gap-3">
                   <span className="font-mono text-[10px] uppercase tracking-widest text-ink-soft">
@@ -688,13 +715,26 @@ export default function PontroxApp() {
                   ) : (
                     <button
                       onClick={() => startFromHome()}
-                      disabled={!prompt.trim() || needSignIn}
+                      disabled={!prompt.trim() || needSignIn || clarifying || !!clar}
                       className="rounded-xl bg-teal px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                     >
-                      {needSignIn ? "Sign in to start" : "Start a part"}
+                      {needSignIn ? "Sign in to start" : clarifying ? "Checking..." : "Start a part"}
                     </button>
                   )}
                 </div>
+
+                {clarifying && <p className="mt-3 border-t border-line pt-3 text-sm text-ink-soft">Checking your request...</p>}
+
+                {clar && (
+                  <ClarifyPanel
+                    questions={clar.questions}
+                    answers={clar.answers}
+                    onAnswer={(id, v) => setClar((c) => (c ? { ...c, answers: { ...c.answers, [id]: v } } : c))}
+                    onContinue={() => continueWithAnswers(false)}
+                    onSkip={() => continueWithAnswers(true)}
+                    onBack={() => setClar(null)}
+                  />
+                )}
 
                 {(generating || error) && (
                   <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
@@ -772,8 +812,8 @@ export default function PontroxApp() {
               <p className="mt-2 text-sm text-ink-soft">Sign in to save your designs and reopen them here.</p>
             </div>
           )}
-           
-                    <section className="mt-14">
+
+          <section className="mt-14">
             <p className="font-mono text-[11px] uppercase tracking-widest text-teal">Ready-made · instant · no credits</p>
             <h3 className="mt-1 text-xl font-bold">Start from a template</h3>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
@@ -797,7 +837,6 @@ export default function PontroxApp() {
               ))}
             </div>
           </section>
-
 
           <section className="mt-14">
             <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Quick start</p>
@@ -982,7 +1021,7 @@ export default function PontroxApp() {
               {first && (
                 <div className="rounded-lg border border-line bg-card p-3">
                   <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Source description</p>
-                  <p className="mt-1 text-sm">&ldquo;{first}&rdquo;</p>
+                  <p className="mt-1 whitespace-pre-line text-sm">&ldquo;{first}&rdquo;</p>
                 </div>
               )}
 
