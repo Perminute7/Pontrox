@@ -15,6 +15,7 @@ import type { Unit } from "@/lib/units";
 import type { ViewName } from "@/lib/views";
 import { AuthPanel, type SaveState } from "@/components/Account";
 import { ProjectGrid } from "@/components/ProjectGrid";
+import { TEMPLATES } from "@/cad/templates.mjs";
 import { BedPicker, ChecksList, ExportMenu, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
 
 const StlViewer = dynamic(() => import("@/components/StlViewer"), { ssr: false });
@@ -468,6 +469,35 @@ export default function PontroxApp() {
     focusHero();
   }
 
+      // Opens a ready-made template: no AI call and no credits. It is still checked first.
+  async function openTemplate(id: string) {
+    const t = TEMPLATES.find((x) => x.id === id);
+    if (!t || generating) return;
+    setError("");
+    setLog([]);
+    setGenerating(true);
+    setStage("check");
+    setStatus(`Checking the ${t.title} template...`);
+    try {
+      const params = validateParams(t.params);
+      await cad().validate(t.code, params, bed);
+      newDesign();
+      applyDesign(
+        { name: t.name, notes: t.notes, params, code: t.code },
+        `Template: ${t.title}`,
+        `Template: ${t.title}`
+      );
+      setStage("done");
+    } catch (e) {
+      setError(`This template didn't pass its checks: ${(e as Error).message}`);
+      setStage("idle");
+    } finally {
+      setGenerating(false);
+      setStatus("");
+    }
+  }
+
+
   function restore(v: Version) {
     setBuilt(null);
     setPart(v.part);
@@ -742,6 +772,32 @@ export default function PontroxApp() {
               <p className="mt-2 text-sm text-ink-soft">Sign in to save your designs and reopen them here.</p>
             </div>
           )}
+           
+                    <section className="mt-14">
+            <p className="font-mono text-[11px] uppercase tracking-widest text-teal">Ready-made · instant · no credits</p>
+            <h3 className="mt-1 text-xl font-bold">Start from a template</h3>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+              {TEMPLATES.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => openTemplate(t.id)}
+                  disabled={generating}
+                  className="flex flex-col gap-2 rounded-xl border border-line bg-card p-4 text-left hover:border-teal disabled:opacity-60"
+                >
+                  <span className="font-semibold">{t.title}</span>
+                  <span className="text-sm text-ink-soft">{t.blurb}</span>
+                  <span className="flex flex-wrap gap-1">
+                    {t.params.slice(0, 3).map((s) => (
+                      <span key={s.key} className="rounded bg-cream px-2 py-0.5 font-mono text-[10px] text-ink-soft">
+                        {s.label} {s.default}
+                      </span>
+                    ))}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+
 
           <section className="mt-14">
             <p className="font-mono text-[11px] uppercase tracking-widest text-ink-soft">Quick start</p>
