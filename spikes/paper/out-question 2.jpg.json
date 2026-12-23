@@ -1,0 +1,63 @@
+{
+  "kind": "maths",
+  "transcript": "QUESTION 11\n\n11.1 Two ships, A and B, are 120 km apart. Ship A is at a bearing of 67° from D and 97 km away from D. DN points due north. Ship B is at a bearing of 208° from D. A diagram is provided on DIAGRAM SHEET 3.\n\n11.1.1 Determine the bearing of Ship A from Ship B, that is MÂB, when BM || DN. (6)\n\n11.1.2 If Ship B travels due north, and Ship A travels due south, then at some instant of time Ship A is due east of Ship B.\nCalculate the distance between the two ships at that instant. (3)\n\n11.2 Triangle ABC is isosceles with AB = BC.\n\nProve that cos B = 1 - b^2 / (2a^2) (4)\n\n[13]",
+  "tasks": [
+    {
+      "number": "11.1.1",
+      "type": "math",
+      "text": "Determine the bearing of Ship A from Ship B (angle MBA), given that line BM is parallel to DN.",
+      "given": [
+        "Distance AB = 120 km",
+        "Distance DA = 97 km",
+        "Bearing of A from D = 67°",
+        "Bearing of B from D = 208°",
+        "BM || DN"
+      ],
+      "asked": "Angle MBA (bearing of A from B)"
+    },
+    {
+      "number": "11.1.2",
+      "type": "math",
+      "text": "Calculate the distance between the two ships when Ship A is due east of Ship B, given that Ship B travels due north and Ship A travels due south.",
+      "given": [
+        "Ship B travels due north",
+        "Ship A travels due south",
+        "Ship A becomes due east of Ship B"
+      ],
+      "asked": "Distance between Ship A and Ship B at that instant"
+    },
+    {
+      "number": "11.2",
+      "type": "math",
+      "text": "Prove that cos B = 1 - b^2 / (2a^2) for isosceles triangle ABC where AB = BC = a and AC = b.",
+      "given": [
+        "Triangle ABC is isosceles with AB = BC = a",
+        "AC = b"
+      ],
+      "asked": "Proof that cos B = 1 - b^2 / (2a^2)"
+    }
+  ],
+  "dimensions": [
+    "120 km",
+    "97 km",
+    "67°",
+    "208°"
+  ],
+  "unclear": [],
+  "calculations": [
+    {
+      "task": "11.1.1",
+      "label": "Bearing of Ship A from Ship B (angle MBA)",
+      "expr": "(208 - 180) + Math.asin(97 * Math.sin((208 - 67) * Math.PI / 180) / 120) * 180 / Math.PI",
+      "unit": "°",
+      "ai_answer": 58.58
+    },
+    {
+      "task": "11.1.2",
+      "label": "Distance between ships when A is due east of B",
+      "expr": "120 * Math.sin(((208 - 180) * Math.PI / 180) + Math.asin(97 * Math.sin((208 - 67) * Math.PI / 180) / 120))",
+      "unit": "km",
+      "ai_answer": 102.4
+    }
+  ]
+}

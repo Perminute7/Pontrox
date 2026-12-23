@@ -172,7 +172,7 @@ const MODELS: Record<Tier, string[]> = {
   strong: [
     ...new Set([
       process.env.GEMINI_STRONG_MODEL ?? "gemini-3.6-flash",
-      ...names(process.env.GEMINI_STRONG_FALLBACKS, ["gemini-3.5-flash"]),
+      ...names(process.env.GEMINI_STRONG_FALLBACKS, ["gemini-3.5-flash", "gemini-3.1-flash-lite"]),
     ]),
   ],
 };

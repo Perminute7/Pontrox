@@ -17,6 +17,8 @@ import type { ViewName } from "@/lib/views";
 import { TEMPLATES } from "@/cad/templates.mjs";
 import { AuthPanel, type SaveState } from "@/components/Account";
 import { ClarifyPanel } from "@/components/Clarify";
+import { DesignChat } from "@/components/DesignChat";
+import { PaperPanel } from "@/components/PaperPanel";
 import { ProjectGrid } from "@/components/ProjectGrid";
 import { BedPicker, ChecksList, ExportMenu, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
 
@@ -79,6 +81,7 @@ export default function PontroxApp() {
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [clarifying, setClarifying] = useState(false);
+  const [tool, setTool] = useState<"chat" | "paper" | null>(null);
   const [clar, setClar] = useState<Clar | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [status, setStatus] = useState("");
@@ -496,6 +499,16 @@ export default function PontroxApp() {
     focusHero();
   }
 
+    // Starts a new design from a brief written in the chat or taken from a paper
+  async function generateFromBrief(text: string) {
+    setTool(null);
+    const t = text.trim().slice(0, 1000);
+    if (!t || generating || needSignIn) return;
+    newDesign();
+    setPrompt(t);
+    await submit(false, true, t);
+  }
+  
   // Opens a ready-made template: no AI call and no credits. It is still checked first.
   async function openTemplate(id: string) {
     const t = TEMPLATES.find((x) => x.id === id);
@@ -766,6 +779,23 @@ export default function PontroxApp() {
                   </div>
                 )}
               </div>
+                 
+                               <div className="mt-4 flex max-w-xl flex-wrap gap-2">
+                <button
+                  onClick={() => setTool("chat")}
+                  disabled={generating || needSignIn}
+                  className="rounded-xl border border-white/25 px-4 py-2 text-sm font-medium text-cream hover:bg-white/10 disabled:opacity-50"
+                >
+                  💬 Talk it through first
+                </button>
+                <button
+                  onClick={() => setTool("paper")}
+                  disabled={generating || needSignIn}
+                  className="rounded-xl border border-white/25 px-4 py-2 text-sm font-medium text-cream hover:bg-white/10 disabled:opacity-50"
+                >
+                  📄 Start from a paper or photo
+                </button>
+              </div> 
 
               {part && (
                 <button onClick={() => setHome(false)} className="mt-4 text-sm font-medium text-gold underline">
@@ -856,8 +886,27 @@ export default function PontroxApp() {
 
           <footer className="mt-14 border-t border-line pt-4 text-xs text-ink-soft">
             Geometry needs engineering review before manufacture.
-          </footer>
+                   </footer>
         </main>
+
+        {tool === "chat" && (
+          <DesignChat
+            initial={prompt}
+            getToken={auth.getToken}
+            disabled={generating || needSignIn}
+            onGenerate={generateFromBrief}
+            onClose={() => setTool(null)}
+          />
+        )}
+        {tool === "paper" && (
+          <PaperPanel
+            getToken={auth.getToken}
+            disabled={generating || needSignIn}
+            onGenerate={generateFromBrief}
+            onUsage={setUsage}
+            onClose={() => setTool(null)}
+          />
+        )}
       </div>
     );
   }

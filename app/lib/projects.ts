@@ -5,7 +5,8 @@ export type Summary = { chips: string[] };
 export type ProjectRow = { id: string; name: string; thumb: string | null; updated_at: string; summary: Summary | null };
 
 export function titleFrom(first: string) {
-  return first.replace(/\s+/g, " ").trim().slice(0, 60) || "Untitled design";
+  const firstLine = first.split("\n")[0];
+  return firstLine.replace(/\s+/g, " ").trim().slice(0, 60) || "Untitled design";
 }
 
 // Three key dimensions shown as small chips on the project card
