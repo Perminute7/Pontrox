@@ -19,6 +19,7 @@ Return ONLY a JSON object, no markdown:
 {
   "name": "short_snake_case_name",
   "notes": "assumptions, one or two sentences",
+  "features": ["Base plate 60 x 40 x 4 mm", "Two holes 5 mm diameter"],
   "params": [ { "key": "wall", "label": "Wall thickness", "min": 1, "max": 6, "step": 0.5, "default": 2 } ],
   "code": "JavaScript function BODY as a string"
 }
@@ -49,6 +50,7 @@ Rules:
 - Every part must stay ONE connected solid at the minimum AND maximum of every parameter. Overlap fused shapes by at least 1 mm even when the wall thickness is at its minimum.
 - "notes" is shown to the end user. Briefly describe the design and your assumptions (sizes, fit, features). Never mention checks, retries or fixes.
 - For parts that fit together (a lid on a box, a pin in a hole), compute the mating sizes from shared parameters and leave 0.2 to 0.4 mm clearance. A lid that slips over a box must have an inside size at least the box's outside size plus that clearance.
+- "features" is a short ordered list (3 to 10 items) describing how the part is built, like a feature tree. Each item names one operation and its key sizes, for example "Base plate 60 x 40 x 4 mm" or "Fillet 3 mm on the vertical edges". Plain text only, no code.
 - If a previous attempt failed, fix the problem and return the full JSON again.`;
 
 function loadExtras(): string {
@@ -279,7 +281,7 @@ export async function POST(req: Request) {
     ) &&
     history[history.length - 1].role === "user" &&
     history[0].text.trim().length > 0 &&
-    history[0].text.length <= 1000;
+    history[0].text.length <= 4000;
   if (!valid) return Response.json({ error: "Bad request" }, { status: 400 });
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";

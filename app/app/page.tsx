@@ -1,30 +1,44 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CadClient, validateParams, type Built } from "@/lib/cadClient";
+import { CadClient, validateParams, type Built, type Spec } from "@/lib/cadClient";
 import { DEFAULT_PRINTER, PRINTERS, type Bed } from "@/lib/printers";
 import { saveBlob, saveBuffer, saveText, saveZip } from "@/lib/download";
 import { to3mf, toObj } from "@/lib/exporters";
-import { clearSession, loadSession, makeBase, saveSession, type Msg, type Part, type Snapshot, type Version } from "@/lib/session";
+import {
+  clearSession,
+  loadSession,
+  makeBase,
+  saveSession,
+  type ImportedBase,
+  type Msg,
+  type Part,
+  type Snapshot,
+  type Version,
+} from "@/lib/session";
 import { getSupabase, supabaseConfigured } from "@/lib/supabase";
 import { useAuth } from "@/lib/useAuth";
 import { createProject, loadProject, saveProject, summaryOf, titleFrom } from "@/lib/projects";
 import { captureThumb } from "@/lib/thumb";
 import { composeText, fetchQuestions, type Question } from "@/lib/clarify";
+import { buildDrawing, printSvg } from "@/lib/drawing";
 import type { Unit } from "@/lib/units";
 import type { ViewName } from "@/lib/views";
 import { TEMPLATES } from "@/cad/templates.mjs";
 import { AuthPanel, type SaveState } from "@/components/Account";
 import { ClarifyPanel } from "@/components/Clarify";
 import { DesignChat } from "@/components/DesignChat";
+import { ExportMenuPlus, type ExportFmt } from "@/components/ExportMenuPlus";
+import { ImportPanel, type ImportInfo } from "@/components/ImportPanel";
 import { PaperPanel } from "@/components/PaperPanel";
+import { PlannerPanel } from "@/components/PlannerPanel";
 import { ProjectGrid } from "@/components/ProjectGrid";
-import { BedPicker, ChecksList, ExportMenu, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
+import { BedPicker, ChecksList, ParamSliders, PartsList, Stepper, ViewBar, type Stage } from "@/components/ui";
 
 const StlViewer = dynamic(() => import("@/components/StlViewer"), { ssr: false });
 
-type Parsed = ReturnType<typeof parseReply>;
 type Frame = { part: Part; values: Record<string, number> };
 type Clar = { original: string; questions: Question[]; answers: Record<string, string> };
 
@@ -49,7 +63,10 @@ function parseReply(text: string) {
   const code = String(parsed.code ?? "");
   if (!code.trim()) throw new Error("The code is empty");
   const name = String(parsed.name ?? "part").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "part";
-  return { name, notes: String(parsed.notes ?? "").slice(0, 400), params, code };
+  const features: string[] = Array.isArray(parsed.features)
+    ? parsed.features.map((x: unknown) => String(x).trim().slice(0, 120)).filter(Boolean).slice(0, 12)
+    : [];
+  return { name, notes: String(parsed.notes ?? "").slice(0, 400), params, code, features };
 }
 
 function abortError() {
@@ -81,7 +98,8 @@ export default function PontroxApp() {
   const [prompt, setPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [clarifying, setClarifying] = useState(false);
-  const [tool, setTool] = useState<"chat" | "paper" | null>(null);
+  const [tool, setTool] = useState<"chat" | "paper" | "import" | "plan" | null>(null);
+  const [importedBase, setImportedBase] = useState<ImportedBase | null>(null);
   const [clar, setClar] = useState<Clar | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [status, setStatus] = useState("");
@@ -119,9 +137,9 @@ export default function PontroxApp() {
   const snap: Snapshot | null = useMemo(
     () =>
       part && first
-        ? { first, part, values, versions: versions.slice(-20), activeId, versionSeq: versionSeq.current }
+        ? { first, part, values, versions: versions.slice(-20), activeId, versionSeq: versionSeq.current, base: importedBase }
         : null,
-    [first, part, values, versions, activeId]
+    [first, part, values, versions, activeId, importedBase]
   );
 
   function cad() {
@@ -211,6 +229,7 @@ export default function PontroxApp() {
     if (s) {
       versionSeq.current = s.snap.versionSeq;
       setFirst(s.snap.first);
+      setImportedBase(s.snap.base ?? null);
       setPart(s.snap.part);
       setValues(s.snap.values);
       setVersions(s.snap.versions);
@@ -361,7 +380,7 @@ export default function PontroxApp() {
         const parsed = parseReply(reply);
         setStage("check");
         setStatus(`Checking every slider position (try ${attempt})...`);
-        await cad().validate(parsed.code, parsed.params, bed);
+        await cad().validate(parsed.code, parsed.params, bed, importedBase?.data ?? null);
         if (signal.aborted) throw abortError();
         addLog(`Try ${attempt} (${tier} model): passed all checks`);
         return parsed;
@@ -378,8 +397,18 @@ export default function PontroxApp() {
     throw new Error("Could not build that. Try describing it more simply.");
   }
 
-  function applyDesign(parsed: Parsed, firstPrompt: string, label: string) {
-    const p: Part = { name: parsed.name, notes: parsed.notes, code: parsed.code, params: parsed.params };
+  function applyDesign(
+    parsed: { name: string; notes: string; params: Spec[]; code: string; features?: string[] },
+    firstPrompt: string,
+    label: string
+  ) {
+    const p: Part = {
+      name: parsed.name,
+      notes: parsed.notes,
+      code: parsed.code,
+      params: parsed.params,
+      features: parsed.features ?? [],
+    };
     const v = Object.fromEntries(parsed.params.map((s) => [s.key, s.default]));
     const id = ++versionSeq.current;
     setBuilt(null);
@@ -418,7 +447,10 @@ export default function PontroxApp() {
       const firstPrompt = isRefine && first ? first : text;
       const history: Msg[] =
         isRefine && part && first
-          ? [...makeBase(first, part), { role: "user", text: refineText(text) }]
+          ? [
+              ...makeBase(importedBase ? `${first}\n\n${importedBase.context}` : first, part),
+              { role: "user", text: refineText(text) },
+            ]
           : [{ role: "user", text }];
       const parsed = await runDesign(history, ctrl.signal, forceStrong);
       applyDesign(parsed, firstPrompt, text);
@@ -438,6 +470,7 @@ export default function PontroxApp() {
   function newDesign() {
     setPart(null);
     setFirst(null);
+    setImportedBase(null);
     setBuilt(null);
     setVersions([]);
     setActiveId(null);
@@ -499,7 +532,36 @@ export default function PontroxApp() {
     focusHero();
   }
 
-    // Starts a new design from a brief written in the chat or taken from a paper
+  // Opens a STEP file the user wants to continue working on
+  function openImported(info: ImportInfo) {
+    setTool(null);
+    newDesign();
+    const params: Spec[] = [
+      { key: "rot_x", label: "Rotate about X (angle)", min: -180, max: 180, step: 15, default: 0 },
+      { key: "rot_y", label: "Rotate about Y (angle)", min: -180, max: 180, step: 15, default: 0 },
+      { key: "rot_z", label: "Rotate about Z (angle)", min: -180, max: 180, step: 15, default: 0 },
+    ];
+    const code =
+      "let part = imported;\n" +
+      "if (p.rot_x) part = part.rotate(p.rot_x, [0, 0, 0], [1, 0, 0]);\n" +
+      "if (p.rot_y) part = part.rotate(p.rot_y, [0, 0, 0], [0, 1, 0]);\n" +
+      "if (p.rot_z) part = part.rotate(p.rot_z, [0, 0, 0], [0, 0, 1]);\n" +
+      "return { part };";
+    setImportedBase({ name: info.fileName, data: info.data, context: info.context });
+    applyDesign(
+      {
+        name: info.fileName.replace(/\.(step|stp)$/i, "").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "imported_part",
+        notes: "Imported from a STEP file. Rotate it for printing, or describe what to add in the box on the left.",
+        params,
+        code,
+        features: ["Imported solid from a STEP file (original feature history is not available)"],
+      },
+      `Imported: ${info.fileName}`,
+      `Imported ${info.fileName}`
+    );
+  }
+
+  // Starts a new design from a brief written in the chat or taken from a paper
   async function generateFromBrief(text: string) {
     setTool(null);
     const t = text.trim().slice(0, 1000);
@@ -508,7 +570,7 @@ export default function PontroxApp() {
     setPrompt(t);
     await submit(false, true, t);
   }
-  
+
   // Opens a ready-made template: no AI call and no credits. It is still checked first.
   async function openTemplate(id: string) {
     const t = TEMPLATES.find((x) => x.id === id);
@@ -522,11 +584,7 @@ export default function PontroxApp() {
       const params = validateParams(t.params);
       await cad().validate(t.code, params, bed);
       newDesign();
-      applyDesign(
-        { name: t.name, notes: t.notes, params, code: t.code },
-        `Template: ${t.title}`,
-        `Template: ${t.title}`
-      );
+      applyDesign({ name: t.name, notes: t.notes, params, code: t.code }, `Template: ${t.title}`, `Template: ${t.title}`);
       setStage("done");
     } catch (e) {
       setError(`This template didn't pass its checks: ${(e as Error).message}`);
@@ -558,6 +616,7 @@ export default function PontroxApp() {
       createBlocked.current = false;
       setBuilt(null);
       setFirst(state.first);
+      setImportedBase(state.base ?? null);
       setPart(state.part);
       setValues(state.values);
       setVersions(state.versions);
@@ -591,7 +650,7 @@ export default function PontroxApp() {
     const timer = setTimeout(async () => {
       setRebuilding(true);
       try {
-        const r = await cad().build(part.code, values, bed);
+        const r = await cad().build(part.code, values, bed, importedBase?.data ?? null);
         if (mine !== buildSeq.current) return;
         setBuilt(r);
         setError("");
@@ -603,14 +662,25 @@ export default function PontroxApp() {
     }, 250);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [part, values, bedKey]);
+  }, [part, values, bedKey, importedBase]);
 
   // ---- Exports ----
-  async function exportAs(fmt: "step" | "stl" | "3mf" | "obj" | "zip") {
+  async function exportAs(fmt: ExportFmt) {
     if (!part || !built) return;
     const base = part.name;
     const parts = built.parts;
     try {
+      if (fmt === "svg" || fmt === "dxf" || fmt === "pdf") {
+        const title = part.name.replace(/_/g, " ");
+        const d = buildDrawing(
+          parts.map((p) => p.stl),
+          { title, unit }
+        );
+        if (fmt === "svg") saveText(d.svg, `${base}-drawing.svg`);
+        else if (fmt === "dxf") saveText(d.dxf, `${base}-drawing.dxf`);
+        else printSvg(d.svg, title);
+        return;
+      }
       if (fmt === "step" || fmt === "stl") {
         if (parts.length === 1) saveBuffer(parts[0][fmt], `${base}.${fmt}`);
         else {
@@ -779,23 +849,26 @@ export default function PontroxApp() {
                   </div>
                 )}
               </div>
-                 
-                               <div className="mt-4 flex max-w-xl flex-wrap gap-2">
-                <button
-                  onClick={() => setTool("chat")}
-                  disabled={generating || needSignIn}
-                  className="rounded-xl border border-white/25 px-4 py-2 text-sm font-medium text-cream hover:bg-white/10 disabled:opacity-50"
-                >
-                  💬 Talk it through first
-                </button>
-                <button
-                  onClick={() => setTool("paper")}
-                  disabled={generating || needSignIn}
-                  className="rounded-xl border border-white/25 px-4 py-2 text-sm font-medium text-cream hover:bg-white/10 disabled:opacity-50"
-                >
-                  📄 Start from a paper or photo
-                </button>
-              </div> 
+
+              <div className="mt-4 flex max-w-xl flex-wrap gap-2">
+                {(
+                  [
+                    ["chat", "💬 Talk it through first"],
+                    ["paper", "📄 Start from a paper or photo"],
+                    ["import", "📂 Continue an existing design"],
+                    ["plan", "🧩 Plan a bigger build"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => setTool(key)}
+                    disabled={generating || needSignIn}
+                    className="rounded-xl border border-white/25 px-4 py-2 text-sm font-medium text-cream hover:bg-white/10 disabled:opacity-50"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
               {part && (
                 <button onClick={() => setHome(false)} className="mt-4 text-sm font-medium text-gold underline">
@@ -884,9 +957,18 @@ export default function PontroxApp() {
             </div>
           </section>
 
-          <footer className="mt-14 border-t border-line pt-4 text-xs text-ink-soft">
-            Geometry needs engineering review before manufacture.
-                   </footer>
+          <footer className="mt-14 flex flex-wrap items-center gap-4 border-t border-line pt-4 text-xs text-ink-soft">
+            <span>Geometry needs engineering review before manufacture.</span>
+            <Link href="/terms" className="underline">
+              Terms
+            </Link>
+            <Link href="/privacy" className="underline">
+              Privacy
+            </Link>
+            <a href="mailto:YOUR-EMAIL@example.com?subject=Pontrox%20feedback" className="underline">
+              Send feedback
+            </a>
+          </footer>
         </main>
 
         {tool === "chat" && (
@@ -900,6 +982,16 @@ export default function PontroxApp() {
         )}
         {tool === "paper" && (
           <PaperPanel
+            getToken={auth.getToken}
+            disabled={generating || needSignIn}
+            onGenerate={generateFromBrief}
+            onUsage={setUsage}
+            onClose={() => setTool(null)}
+          />
+        )}
+        {tool === "import" && <ImportPanel getCad={cad} onImported={openImported} onClose={() => setTool(null)} />}
+        {tool === "plan" && (
+          <PlannerPanel
             getToken={auth.getToken}
             disabled={generating || needSignIn}
             onGenerate={generateFromBrief}
@@ -946,14 +1038,7 @@ export default function PontroxApp() {
           >
             ↷
           </button>
-          <ExportMenu
-            disabled={!built}
-            onStep={() => exportAs("step")}
-            onStl={() => exportAs("stl")}
-            on3mf={() => exportAs("3mf")}
-            onObj={() => exportAs("obj")}
-            onZip={() => exportAs("zip")}
-          />
+          <ExportMenuPlus disabled={!built} onExport={exportAs} />
         </div>
       </header>
 
@@ -1058,6 +1143,16 @@ export default function PontroxApp() {
                 )}
               </div>
               {part.notes && <p className="text-sm text-ink-soft">{part.notes}</p>}
+              {part.features && part.features.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-xs text-ink-soft">How it&apos;s built (the AI&apos;s description)</summary>
+                  <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-xs">
+                    {part.features.map((f, i) => (
+                      <li key={i}>{f}</li>
+                    ))}
+                  </ol>
+                </details>
+              )}
               <ParamSliders
                 specs={part.params}
                 values={values}

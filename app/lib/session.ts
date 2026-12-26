@@ -1,8 +1,9 @@
 import { validateParams, type Spec } from "./cadClient";
 
 export type Msg = { role: "user" | "model"; text: string };
-export type Part = { name: string; notes: string; code: string; params: Spec[] };
+export type Part = { name: string; notes: string; code: string; params: Spec[]; features?: string[] };
 export type Version = { id: number; label: string; part: Part; values: Record<string, number> };
+export type ImportedBase = { name: string; data: string; context: string };
 export type Snapshot = {
   first: string;
   part: Part;
@@ -10,6 +11,7 @@ export type Snapshot = {
   versions: Version[];
   activeId: number | null;
   versionSeq: number;
+  base?: ImportedBase | null;
 };
 
 export const SESSION_KEY = "pontrox-session-v2";
@@ -34,6 +36,7 @@ function cleanPart(p: unknown): Part | null {
       notes: String(r.notes ?? "").slice(0, 400),
       code: r.code,
       params: validateParams(r.params),
+      features: Array.isArray(r.features) ? r.features.map((x) => String(x).slice(0, 120)).slice(0, 12) : [],
     };
   } catch {
     return null;
@@ -54,6 +57,17 @@ function optNumber(v: unknown): number | null {
   if (v === null || v === undefined || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+function cleanBase(b: unknown): ImportedBase | null {
+  const r = (b ?? null) as Record<string, unknown> | null;
+  if (!r || typeof r.data !== "string" || r.data.length < 100 || r.data.length > 360000) return null;
+  if (!/^[A-Za-z0-9+/=]+$/.test(r.data)) return null;
+  return {
+    name: String(r.name ?? "imported.step").slice(0, 120),
+    data: r.data,
+    context: String(r.context ?? "").slice(0, 4000),
+  };
 }
 
 // Validates a saved design, whether it came from this browser or from the database
@@ -79,6 +93,7 @@ export function cleanSnapshot(s: unknown): Snapshot | null {
       versions,
       activeId: optNumber(r.activeId),
       versionSeq: optNumber(r.versionSeq) ?? versions.length,
+      base: cleanBase(r.base),
     };
   } catch {
     return null;

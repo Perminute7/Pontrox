@@ -1,6 +1,6 @@
 // Ready-made parametric parts. Every template is checked (one connected solid,
 // every slider at its minimum and maximum) by spikes/replicad/check-templates.mjs.
-export const TEMPLATES = [
+export const CORE_TEMPLATES = [
   {
     id: "spacer",
     name: "spacer",
@@ -120,3 +120,6 @@ return { clip: clip.cut(slot) };
 `,
   },
 ];
+
+import { MORE_TEMPLATES } from "./templates-more.mjs";
+export const TEMPLATES = [...CORE_TEMPLATES, ...MORE_TEMPLATES];

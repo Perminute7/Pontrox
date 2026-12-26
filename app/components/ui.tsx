@@ -192,7 +192,7 @@ export function ChecksList({ checks }: { checks: Check[] }) {
         </p>
       ))}
       <p className="text-xs text-ink-soft">
-        These checks look at overall shape and size. They don&apos;t measure real wall thickness or overhangs yet.
+        These checks look at overall shape, size and overhangs. They don&apos;t measure real wall thickness yet.
       </p>
     </div>
   );
